@@ -5,22 +5,28 @@ from pathlib import Path
 
 import pytest
 
-from fetch import _member, digest, members
+from fetch import _member, digest, members  # pyright: ignore[reportPrivateUsage]
 from structures import REFERENCE
 
 
-def _write_case(archive: zipfile.ZipFile, case: str, *, skip_label: str | None = None) -> None:
-    archive.writestr(f"{case}/ct.nii.gz", b"")
+def _write_case(
+    archive: zipfile.ZipFile,
+    case: str,
+    *,
+    prefix: str = "",
+    skip_label: str | None = None,
+) -> None:
+    archive.writestr(f"{prefix}{case}/ct.nii.gz", b"")
     for structure in REFERENCE:
         if structure.label == skip_label:
             continue
-        archive.writestr(f"{case}/segmentations/{structure.label}.nii.gz", b"")
+        archive.writestr(f"{prefix}{case}/segmentations/{structure.label}.nii.gz", b"")
 
 
-def _build_zip(path: Path, *, skip_label: str | None = None) -> Path:
+def _build_zip(path: Path, *, prefix: str = "", skip_label: str | None = None) -> Path:
     with zipfile.ZipFile(path, "w") as archive:
-        _write_case(archive, "s0001", skip_label=skip_label)
-        _write_case(archive, "s0002")
+        _write_case(archive, "s0001", prefix=prefix, skip_label=skip_label)
+        _write_case(archive, "s0002", prefix=prefix)
     return path
 
 
@@ -39,6 +45,19 @@ def test_members_returns_only_asked_for_case_files(tmp_path: Path) -> None:
     zip_path = _build_zip(tmp_path / "cases.zip")
     expected = {"s0001/ct.nii.gz"} | {
         f"s0001/segmentations/{structure.label}.nii.gz" for structure in REFERENCE
+    }
+
+    with zipfile.ZipFile(zip_path) as archive:
+        found = members(archive, "s0001")
+
+    assert len(found) == len(expected)
+    assert set(found) == expected
+
+
+def test_members_supports_top_level_folder(tmp_path: Path) -> None:
+    zip_path = _build_zip(tmp_path / "prefixed.zip", prefix="dataset/")
+    expected = {"dataset/s0001/ct.nii.gz"} | {
+        f"dataset/s0001/segmentations/{structure.label}.nii.gz" for structure in REFERENCE
     }
 
     with zipfile.ZipFile(zip_path) as archive:
