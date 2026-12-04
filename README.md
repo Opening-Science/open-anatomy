@@ -1,5 +1,8 @@
 # open-anatomy
 
+[![CI](https://github.com/Opening-Science/open-anatomy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Opening-Science/open-anatomy/actions/workflows/ci.yml)
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue.svg)](LICENSE)
+
 Open, imaging-based human anatomy models that anyone can rebuild from scripts.
 
 The models are built from openly licensed CT scans and open body models, not
@@ -9,6 +12,14 @@ OpenTwin load the releases as their inner anatomy layers.
 
 **These models are for research, education and software. They are not
 clinically validated and must not guide care.**
+
+## Where to start
+
+- **See it work:** run `scripts/mesh_check.py` (see [Build one case](#build-one-case)).
+  It needs no download.
+- **Pick something small:** issues labelled
+  [good first issue](https://github.com/Opening-Science/open-anatomy/labels/good%20first%20issue).
+- **Before a pull request:** read [CONTRIBUTING](CONTRIBUTING.md) and run what CI runs.
 
 ## Layers
 
@@ -74,8 +85,12 @@ design only for now: see [docs/personalisation.md](docs/personalisation.md).
 Needs Python 3.11+ (3.12 recommended), Blender 5.2+ for the render, and a GPU
 for a quick segmentation (a CPU works, slowly).
 
+Start with `mesh_check.py`: it needs no download and shows in a minute that
+meshing works on your machine. The rest fetches a 3.2 GB subset first.
+
 ```bash
 uv venv .venv -p 3.12 && uv pip install --python .venv/bin/python -e '.[pipeline]'
+.venv/bin/python scripts/mesh_check.py          # no download: meshes synthetic shapes, checks the output
 .venv/bin/python scripts/fetch.py               # 3.2 GB subset, checked, then case s1086
 .venv/bin/python scripts/segment.py --case s1086
 .venv/bin/python scripts/mesh.py --case s1086   # data/work/s1086/s1086.organs.glb and its manifest
