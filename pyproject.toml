@@ -49,6 +49,7 @@ strict = [
   "tests/test_data_guard.py",
   "tests/test_licence_check.py",
   "tests/test_repo_config.py",
+  "tests/test_structures.py",
 ]
 extraPaths = ["scripts"]
 pythonVersion = "3.11"
