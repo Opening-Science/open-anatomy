@@ -6,6 +6,8 @@
    you tested it. Attach a render when a model changes.
 4. Sign and sign off your commits (`git commit -S -s`). `main` accepts signed
    commits only.
+   Do not add AI attribution lines (such as `Co-authored-by` for a tool) to
+   commits or pull requests.
 5. Before you push, run what CI runs (Lint, Unit tests, Type check, Blender
    self-check, Secret scan, Data guard, Licence check):
 

@@ -1,2 +1,2 @@
-# The maintainer reviews everything.
-*   @CPD9
+# Any one of the code owners can approve a pull request into main.
+*   @CPD9 @etzm @PaulMatthiasVUSE

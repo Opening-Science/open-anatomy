@@ -1,5 +1,8 @@
 # open-anatomy
 
+[![CI](https://github.com/Opening-Science/open-anatomy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Opening-Science/open-anatomy/actions/workflows/ci.yml)
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue.svg)](LICENSE)
+
 Human anatomy models built from openly licensed CT scans by scripts anyone can
 run. Each organ and bone is segmented from a real CT, meshed, named by its
 [UBERON](https://obophenotype.github.io/uberon/) or
@@ -11,6 +14,14 @@ clinically validated and must not guide care.**
 
 How a person's clinician-verified facts would change the body is designed in
 [docs/personalisation.md](docs/personalisation.md); nothing of it is built yet.
+
+## Where to start
+
+- **See it work:** run `scripts/mesh_check.py` (see [How to build](#how-to-build)).
+  It needs no download.
+- **Pick something small:** issues labelled
+  [good first issue](https://github.com/Opening-Science/open-anatomy/labels/good%20first%20issue).
+- **Before a pull request:** read [CONTRIBUTING](CONTRIBUTING.md) and run what CI runs.
 
 ## What a build gives you
 
@@ -73,8 +84,12 @@ dataset (CC BY 4.0, creator, DOI, case) and ANNY.
 Needs Python 3.12, [uv](https://docs.astral.sh/uv/), Blender 5.2.x LTS, and a
 GPU for segmentation (a CPU works, slowly).
 
+Start with `mesh_check.py`: it needs no download and shows in a minute that
+meshing works on your machine. The full build fetches about 27 GB first.
+
 ```bash
 uv venv .venv -p 3.12 && uv pip install --python .venv/bin/python -e '.[pipeline]'
+.venv/bin/python scripts/mesh_check.py          # no download: meshes synthetic shapes, checks the output
 .venv/bin/python scripts/reference.py --render
 ```
 

@@ -53,6 +53,7 @@ strict = [
   "tests/conftest.py",
   "tests/test_blender_runner.py",
   "tests/test_data_guard.py",
+  "tests/test_fetch.py",
   "tests/test_licence_check.py",
   "tests/test_pins_check.py",
   "tests/test_repo_config.py",
