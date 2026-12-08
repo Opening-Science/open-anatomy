@@ -3,6 +3,7 @@ Runs the headless Blender scripts in blender/ with a checked Blender.
 
   python scripts/blender.py self-check
   python scripts/blender.py cleanup --in <glb> --out-dir <dir> [cleanup_mesh.py options]
+  python scripts/blender.py qa --in <glb> --manifest <json> --out-dir <dir>
   python scripts/blender.py assemble --body <glb> --ct <glb> --out <glb> --report <json>
   python scripts/blender.py fit-body --body <glb> --ct <glb> --outline <glb> \
       --out <glb> --report <json> --case <id> [fit_body.py options]
@@ -12,12 +13,12 @@ Runs the headless Blender scripts in blender/ with a checked Blender.
 
 Blender comes from BLENDER_BIN, else `blender` on PATH, and must be 5.2.x LTS.
 Without one, self-check says so and exits 0, so CI (which has none) skips;
-the other tasks fail. self-check
-runs this repository's glTF round trip, both ported scripts and fit_body.py on
-synthetic meshes. Any argument that points under a data/vitronic/ folder is refused,
-input or output, given as `--flag path` or `--flag=path`: the scripts are only
-ever run on synthetic bodies, open atlases and open CT data, never on a scan of
-a person. self-check tests that guard first, with or without Blender.
+the other tasks fail. self-check runs this repository's glTF round trip, both
+ported scripts, fit_body.py and qa.py on synthetic meshes. Any argument that
+points under a data/vitronic/ folder is refused, input or output, given as
+`--flag path` or `--flag=path`: the scripts are only ever run on synthetic
+bodies, open atlases and open CT data, never on a scan of a person. self-check
+tests that guard first, with or without Blender.
 
 Ported from twin-llm's scripts/blender/run.ts and blender-bin.ts (a4058fa8,
 Apache-2.0).
@@ -40,6 +41,7 @@ SCRIPTS = {
     "fit": "fit_atlas.py",
     "assemble": "assemble.py",
     "fit-body": "fit_body.py",
+    "qa": "qa.py",
 }
 PERSONAL = re.compile(r"(^|[\\/])data[\\/]vitronic([\\/]|$)")
 
@@ -136,6 +138,7 @@ def main() -> int:
             (ROOT / "blender" / "fit_atlas.py", ["--self-check"]),
             (ROOT / "blender" / "cleanup_mesh.py", ["--self-check"]),
             (ROOT / "blender" / "fit_body.py", ["--self-check"]),
+            (ROOT / "blender" / "qa.py", ["--self-check"]),
         ]
         failed = [s.name for s, a in checks if run(blender, s, a) != 0]
         print("all Blender self-checks passed" if not failed else f"failed: {', '.join(failed)}")
