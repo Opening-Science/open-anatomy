@@ -27,27 +27,83 @@
       "bytes": 23581218285,
       "md5": "fe250e5718e0a3b5df4c4ea9d58a62fe",
       "sha256": "741dbc911a768e2ac2671c66d55332f7302ad624c915a57d08b142d8bdf0ca26"
+    },
+    "ansur-ii-male": {
+      "title": "ANSUR II anthropometric survey, male public data (US Army, 2012; released 2017)",
+      "record": "https://www.openlab.psu.edu/ansur2/",
+      "url": "https://tools.openlab.psu.edu/publicData/ANSUR_II_MALE_Public.csv",
+      "licence": "US government work (public domain in the US)",
+      "file": "ANSUR_II_MALE_Public.csv",
+      "bytes": 2000794,
+      "sha256": "0547aea0170e5293de519389981135e75803f02e6d40c77ace740decc0caac64",
+      "used": "blender/fit_body.py compares body proportions with its 1st, 50th and 99th percentiles, as a plausibility check only; never in a released asset (see NOTICE)"
+    },
+    "ansur-ii-female": {
+      "title": "ANSUR II anthropometric survey, female public data (US Army, 2012; released 2017)",
+      "record": "https://www.openlab.psu.edu/ansur2/",
+      "url": "https://tools.openlab.psu.edu/publicData/ANSUR_II_FEMALE_Public.csv",
+      "licence": "US government work (public domain in the US)",
+      "file": "ANSUR_II_FEMALE_Public.csv",
+      "bytes": 976573,
+      "sha256": "ed7e800aa97a4d42f8286b988be2fe1883a2e789588169db959864b707d1757a",
+      "used": "blender/fit_body.py compares body proportions with its 1st, 50th and 99th percentiles, as a plausibility check only; never in a released asset (see NOTICE)"
     }
   },
   "cases": {
     "s1086": {
       "source": "totalsegmentator-small-v201",
       "ct_sha256": "77b17dac577a5a0cd119024462cc1d5b51a50031ff3bc5380a601d06316dd3e8",
-      "why": "all ten v0 structures present and none cut off by the scan edge; 1.5 mm isotropic"
+      "why": "all ten v0 structures present and none cut off by the scan edge; 1.5 mm isotropic; also a taller male reference body: hip-to-shoulder rise 535 mm, arms hanging (12-20 degrees from vertical); the dataset notes a tumour in thorax and abdomen",
+      "record": {
+        "sex": "m",
+        "age": 45,
+        "pathology": "tumour",
+        "location": "thorax, abdomen",
+        "typical": false,
+        "note": "pathological reference: the tumour may displace or change organs, so this body shows tumour anatomy, not typical anatomy"
+      }
     },
     "s0903": {
       "source": "totalsegmentator-small-v201",
       "ct_sha256": "ab0a7c7866e6d7bf9e64c9f1899e5b401051aca8ec483725bea7f4fcd410dc89",
       "sex": "m",
       "age": 88,
-      "why": "male reference: no pathology noted, arms down, femoral and humeral heads in the scan"
+      "why": "male reference: no pathology noted, arms down, femoral and humeral heads in the scan",
+      "record": {
+        "sex": "m",
+        "age": 88,
+        "pathology": "none recorded",
+        "location": null,
+        "typical": true
+      }
     },
     "s0859": {
       "source": "totalsegmentator-small-v201",
       "ct_sha256": "bc7f224a80a90efaf6658da8e775521373bdc519b1d99004d29dbc09d896c413",
       "sex": "f",
       "age": 74,
-      "why": "female reference: arms down, femoral and humeral heads in the scan; the dataset notes inflammation"
+      "why": "female reference: arms down, femoral and humeral heads in the scan; the dataset notes inflammation",
+      "record": {
+        "sex": "f",
+        "age": 74,
+        "pathology": "inflammation",
+        "location": "thorax",
+        "typical": true,
+        "note": "inflammation does not change the organs or bones modelled here",
+        "age_note": "74 in the small subset's meta.csv, 70 in the full dataset's"
+      }
+    },
+    "s0667": {
+      "source": "totalsegmentator-v201",
+      "ct_sha256": "e88096e68554096680291f433d95dfa56093709800efdd5b003a51618bde0097",
+      "why": "short male: shortest hip-to-shoulder rise (487 mm) and narrowest ribcage (300 mm) among the male candidates; no pathology noted",
+      "record": {
+        "sex": "m",
+        "age": 65,
+        "pathology": "none recorded",
+        "location": null,
+        "typical": true
+      }
     }
   },
   "bodies": {
@@ -66,6 +122,29 @@
       "file": "anny-adult-f.rigged.glb",
       "bytes": 464816,
       "sha256": "9032bfeb29ba4be8aeb0eb38a81e72c5dd5420a38005913d907c83c4f87fdbe1"
+    },
+    "anny-adult-m-w0.95-h0.5": {
+      "sex": "male",
+      "weight": 0.95,
+      "height": 0.5,
+      "made_by": "scripts/bake_anny.py male --weight 0.95 --height 0.5",
+      "licence": "CC0-1.0 shapes, Apache-2.0 code",
+      "file": "anny-adult-m-w0.95-h0.5.rigged.glb",
+      "bytes": 464840,
+      "sha256": "9a365bc92df3789ec6a933371b1f1e2c7cea392a09fa01bf2600c26c1d5d78d9",
+      "sized_by": "scripts/size_body.py --case s0667 --sex male"
+    },
+    "anny-adult-m-w1.0-h0.8": {
+      "sex": "male",
+      "weight": 1.0,
+      "height": 0.8,
+      "made_by": "scripts/bake_anny.py male --weight 1.0 --height 0.8",
+      "licence": "CC0-1.0 shapes, Apache-2.0 code",
+      "file": "anny-adult-m-w1.0-h0.8.rigged.glb",
+      "bytes": 464880,
+      "sha256": "94489ddd6223715760e4d80ff008909ad8790813091e19629541ddcc0d988221",
+      "sized_by": "scripts/size_body.py --case s1086 --sex male",
+      "note": "weight 1.0 is ANNY's limit: the CT's trunk (382 x 270 mm) is wider and deeper than ANNY's at this height (366 x 243 mm)"
     }
   },
   "references": {
@@ -74,8 +153,8 @@
       "case": "s0903",
       "built": {
         "file": "anny-adult-m.reference.glb",
-        "sha256": "9d2b11d1bc47a9cfc8f5da51a34e68138e848a59dd55477d123bd6220ffbd172",
-        "ctSha256": "e63480228e8f1b5249e980ed18f5685ae9093714c537ad8e6bff7a0c7517e2b3",
+        "sha256": "99898781a4082b91047bd4a59af6580a54a9a0b6b6e402705ef7b85f99898358",
+        "ctSha256": "e3978188b9bff70c9d544bad46aee2bb7de1e9fff539fb0d0e34326dbbac6ee8",
         "note": "built on Linux x86_64, RTX 2080 Ti, Blender 5.2.3; GPU segmentation is not bit-exact across machines"
       }
     },
@@ -84,10 +163,20 @@
       "case": "s0859",
       "built": {
         "file": "anny-adult-f.reference.glb",
-        "sha256": "5b7a1aba80982a03e5307383b9cb6ad073cef0a036c905e1d893c02861492caf",
-        "ctSha256": "be6d6118c98e66c27120ca0db3c91885381506ef6c9b43ff53544a73f6981e2c",
+        "sha256": "51575187d5e3dd0b28edc17925bb19ba92287421e1d33a68560fb59d7bf26cf2",
+        "ctSha256": "33634cd1ebfc1f0cd1f24bc3cc86c390c061410fc1341ea67801de009a4b958e",
         "note": "built on Linux x86_64, RTX 2080 Ti, Blender 5.2.3; GPU segmentation is not bit-exact across machines"
       }
+    },
+    "anny-adult-m-w0.95-h0.5.s0667": {
+      "body": "anny-adult-m-w0.95-h0.5",
+      "case": "s0667",
+      "notBuilt": "the scan cuts both humeri, so assemble.py cannot measure the hip-to-shoulder rise and stops"
+    },
+    "anny-adult-m-w1.0-h0.8.s1086": {
+      "body": "anny-adult-m-w1.0-h0.8",
+      "case": "s1086",
+      "notBuilt": "the scan cuts both humeri, so assemble.py cannot measure the hip-to-shoulder rise and stops"
     }
   }
 }
