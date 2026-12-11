@@ -51,3 +51,13 @@ Ported code
 blender/ and scripts/bake_anny.py are ported from twin-llm
 (https://github.com/Opening-Science/twin-llm, commit a4058fa8), Apache-2.0,
 Copyright (c) 2026 Open Science Foundation (Opening Science).
+
+Credit line for anything built from the TotalSegmentator dataset
+----------------------------------------------------------------
+
+  Contains material derived from the TotalSegmentator dataset v2.0.1 by Jakob
+  Wasserthal (https://doi.org/10.5281/zenodo.10047292 and small subset
+  https://doi.org/10.5281/zenodo.10047263), licensed under CC BY 4.0
+  (https://creativecommons.org/licenses/by/4.0/). Changes: the CT scans were
+  segmented, meshed, smoothed and, for the reference bodies, fitted into a
+  synthetic ANNY body.
