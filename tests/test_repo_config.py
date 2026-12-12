@@ -17,7 +17,7 @@ def test_blender_scripts_are_excluded_from_pyright() -> None:
     config = tomllib.loads((ROOT / "pyproject.toml").read_text())
     excluded = {p for p in config["tool"]["pyright"]["exclude"] if p.endswith(".py")}
     blender = {
-        str(path.relative_to(ROOT))
+        path.relative_to(ROOT).as_posix()
         for path in ROOT.glob("scripts/**/*.py")
         if BLENDER_IMPORT.search(path.read_text())
     }
