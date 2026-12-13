@@ -5,10 +5,9 @@
 
 Open, imaging-based human anatomy models that anyone can rebuild from scripts.
 
-The models are built from openly licensed CT scans and open body models, not
-from a single donor. Every step, from segmentation to the released glTF, is a
-script in this repository, so the same inputs give the same files. TwinLLM and
-OpenTwin load the releases as their inner anatomy layers.
+The models are built from openly licensed CT scans and an open body model, not
+from a single donor. Every step, from download to the finished glTF, is a
+script in this repository, so the same inputs give the same files.
 
 **These models are for research, education and software. They are not
 clinically validated and must not guide care.**
@@ -21,43 +20,34 @@ clinically validated and must not guide care.**
   [good first issue](https://github.com/Opening-Science/open-anatomy/labels/good%20first%20issue).
 - **Before a pull request:** read [CONTRIBUTING](CONTRIBUTING.md) and run what CI runs.
 
-## Layers
+## What a build gives you
 
-| Layer    | What it shows                                                                    |
-| -------- | -------------------------------------------------------------------------------- |
-| skin     | the body surface, from an open parametric body (ANNY or MakeHuman)               |
-| muscle   | the muscles                                                                      |
-| skeleton | bones and joints, rigged to the ANNY skeleton                                    |
-| organs   | organs and vessels, segmented from CT                                            |
-| imaging  | the "MRI layer": the same segmented structures shown as slice planes or a volume |
+The commands under [Build one case](#build-one-case) and below write into the
+gitignored `data/` folder; nothing built goes into git.
 
-Every mesh is named by its [UBERON](https://obophenotype.github.io/uberon/) or
-[FMA](https://bioportal.bioontology.org/ontologies/FMA) ID.
+- `mesh.py`: `data/work/<case>/<case>.organs.glb`, ten organs and vessels with
+  one closed mesh each, and `<case>.organs.manifest.json`.
+- `bake_anny.py`: `data/bodies/anny-adult-{m,f}.rigged.glb`, a rigged
+  synthetic body that matches its SHA-256 pin.
+- `reference.py`: `data/reference/<body>.reference.glb`, the body with a CT's
+  organs and trunk skeleton inside, and `<body>.report.json`; with `--render`,
+  three PNGs per body in `data/renders/`.
+- `imaging.py`: `data/imaging/<body>/`, the slice PNGs, `<body>.imaging.glb`
+  to load with the reference body, and `imaging.json`.
 
-## Pipeline
-
-1. **Inputs:** only CC BY or CC0 data (see [Sources](#sources)).
-2. **Segmentation:** [TotalSegmentator](https://github.com/wasserth/TotalSegmentator),
-   using its Apache-2.0 tasks only (`total`, `body` and similar).
-3. **Meshing:** per label, smooth, then surface nets or marching cubes (VTK).
-4. **Blender, headless:** clean up the meshes, build a reference body for each
-   sex and several body types, rig them, and export glTF levels of detail.
-5. **Release:** versioned GLBs pinned by SHA-256, with a manifest listing each
-   node's ID, body system and licence.
-
-Large inputs and outputs (CT volumes, meshes) never go into git. They live in
-the gitignored `data/` folder and are pinned by SHA-256.
+Organs are named by their [UBERON](https://obophenotype.github.io/uberon/) ID
+and bones by their [FMA](https://bioportal.bioontology.org/ontologies/FMA) ID.
+Each manifest lists every node's ID, body system, licence, triangle count and
+volume, and the GLB's SHA-256.
 
 ## Sources
 
 Only sources under CC BY or CC0 are used:
 
-- TotalSegmentator CT dataset v2.0.1 (CC BY 4.0,
-  [Zenodo 10047292](https://zenodo.org/records/10047292))
-- AMOS (CC BY 4.0)
-- CT-ORG (CC BY 3.0)
-- HRA organs (CC BY 4.0)
-- ANNY and MakeHuman body assets (CC0)
+- TotalSegmentator dataset v2.0.1, small subset (CC BY 4.0,
+  [Zenodo 10047263](https://zenodo.org/records/10047263)): cases s1086, s0903
+  and s0859
+- ANNY body model (CC0 shapes, Apache-2.0 code)
 
 Non-commercial datasets and models, and scans of real people outside these
 datasets, are never used. [NOTICE](NOTICE) carries the credit line for every
@@ -72,18 +62,11 @@ source.
   [`assets/cc-by-sa/`](assets/cc-by-sa/), under CC BY-SA. Share-alike material
   never mixes into the CC BY folder.
 
-## Personalisation (planned)
-
-A person's clinician-verified facts will adjust the layers at load time. For
-example, after a nephrectomy the model shows one kidney. A small rule map from
-FHIR Condition and Procedure codes to anatomy edits will drive this, applied
-on the person's own machine. The released base models stay generic. This is a
-design only for now: see [docs/personalisation.md](docs/personalisation.md).
-
 ## Build one case
 
-Needs Python 3.11+ (3.12 recommended), Blender 5.2+ for the render, and a GPU
-for a quick segmentation (a CPU works, slowly).
+Needs Python 3.12 (the pinned numpy needs it), uv, Blender 5.2.x for the
+render, and a GPU for a quick segmentation (a CPU works, slowly:
+`segment.py --device cpu`).
 
 Start with `mesh_check.py`: it needs no download and shows in a minute that
 meshing works on your machine. The rest fetches a 3.2 GB subset first.
@@ -128,14 +111,16 @@ the female s0859, both from the TotalSegmentator dataset (CC BY 4.0):
 .venv/bin/python scripts/reference.py --render   # data/reference/, data/renders/
 ```
 
-[`blender/assemble.py`](blender/assemble.py) fits the CT to the body: height
-from the hip and shoulder joints, width and depth from the trunk outlines. It
-reports each joint's residual and the share of every structure inside the
-skin. The CT was taken lying down and ANNY stands, so the organs sit as they do
-supine. The ages do not match either: ANNY's bodies are young adults, while
-s0903 was 88 and s0859 74 when scanned, so the organs and bones are an older
-person's inside a young adult's shape. The released GLB's asset copyright credits the TotalSegmentator dataset
-(creator, DOI, case) and ANNY. Other headless Blender 5.2.x scripts in [`blender/`](blender/) clean
+`reference.py` runs the steps above in order for each body, and bakes a body
+first if it is missing. [`blender/assemble.py`](blender/assemble.py) fits the
+CT to the body: height from the hip and shoulder joints, width and depth from
+the trunk outlines. It reports each joint's residual and the share of every
+structure inside the skin. The CT was taken lying down and ANNY stands, so the
+organs sit as they do supine. The ages do not match either: ANNY's bodies are
+young adults, while s0903 was 88 and s0859 74 when scanned, so the organs and
+bones are an older person's inside a young adult's shape. The reference GLB's
+asset copyright credits the TotalSegmentator dataset (creator, DOI, case) and
+ANNY. Other headless Blender 5.2.x scripts in [`blender/`](blender/) clean
 meshes up and fit an atlas to a body limb by limb; `scripts/blender.py` runs
 them all.
 
@@ -143,8 +128,12 @@ them all.
 
 `scripts/imaging.py` cuts axial, coronal and sagittal slices through a
 reference body's own CT, tints the segmented structures and places the slices
-as textured planes inside the body. See
-[docs/imaging-layer.md](docs/imaging-layer.md).
+as textured planes inside the body. It needs the reference body built first.
+See [docs/imaging-layer.md](docs/imaging-layer.md).
+
+```bash
+.venv/bin/python scripts/imaging.py anny-adult-m   # data/imaging/anny-adult-m/
+```
 
 ## Self-checks
 
@@ -154,5 +143,3 @@ as textured planes inside the body. See
 scripts/self-check.sh                     # every Blender self-check; skips without Blender
 python3 scripts/bake_check.py             # the bake's lock, and any baked body
 ```
-
-See [CONTRIBUTING](CONTRIBUTING.md) to take part.
