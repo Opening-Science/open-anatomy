@@ -606,7 +606,8 @@ def damage_fingers(
         hull = ConvexHull(points[own])
         simplices = own[hull.simplices]
         a, b, c = (points[simplices[:, k]] for k in range(3))
-        inward: BoolArray = (np.cross(b - a, c - a) * hull.equations[:, :3]).sum(1) < 0
+        outward = cast(FloatArray, hull.equations)[:, :3]
+        inward = (np.cross(b - a, c - a) * outward).sum(1) < 0
         simplices[inward] = simplices[inward][:, ::-1]
         # The lump stays open where the fingers meet the hand.
         simplices = simplices[~other[simplices].all(1)]
