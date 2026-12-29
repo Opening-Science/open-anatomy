@@ -825,10 +825,30 @@ def damage(
 # Files
 
 
+def join_copies(mesh: Mesh) -> Mesh:
+    """Makes vertices at exactly the same place one, as the first of them is,
+    and drops the triangles that collapse. A glTF file stores a vertex twice
+    along a texture seam, which would read as a hole. A mesh without copies
+    comes back as it is."""
+    # Adding zero turns -0.0 into 0.0, which is the same place.
+    _, first, place = np.unique(mesh.points + 0.0, axis=0, return_index=True, return_inverse=True)
+    if len(first) == len(mesh.points):
+        return mesh
+    kept = np.sort(first)  # the order of the file, not of the coordinates
+    joined = np.searchsorted(kept, first)[place.reshape(-1)][mesh.triangles]
+    a, b, c = joined.T
+    return Mesh(
+        mesh.points[kept],
+        joined[(a != b) & (b != c) & (c != a)],
+        mesh.colour[kept] if mesh.colour is not None else None,
+        mesh.finger[kept] if mesh.finger is not None else None,
+    )
+
+
 def read_mesh(path: Path) -> Mesh:
     """The largest mesh of a glTF binary, as it is stored (no node transforms):
     positions, triangles, vertex colours if any, and fingers from the joints
-    of an ANNY rig if it has one."""
+    of an ANNY rig if it has one. Vertices stored twice are joined."""
     gltf, blob = chunks(path.read_bytes())
     if compressed := COMPRESSED & set(gltf.get("extensionsUsed", [])):
         raise UnreadableError(f"compressed with {', '.join(sorted(compressed))}")
@@ -854,6 +874,8 @@ def read_mesh(path: Path) -> Mesh:
             t = values(gltf, blob, prim["indices"]).astype(np.int64).reshape(-1, 3)
         else:
             t = np.arange(len(p), dtype=np.int64).reshape(-1, 3)
+        if t.size and not 0 <= t.min() <= t.max() < len(p):
+            raise UnreadableError("a triangle names a vertex that is not there")
         points.append(p)
         triangles.append(t + offset)
         offset += len(p)
@@ -877,10 +899,10 @@ def read_mesh(path: Path) -> Mesh:
     finger = np.concatenate(fingers) if len(fingers) == whole else None
     if finger is not None and not (finger >= 0).any():
         finger = None
-    return Mesh(
+    return join_copies(Mesh(
         np.vstack(points), np.vstack(triangles),
         np.vstack(colours) if len(colours) == whole else None, finger,
-    )  # fmt: skip
+    ))  # fmt: skip
 
 
 def write_glb(path: Path, mesh: Mesh) -> None:
@@ -953,7 +975,10 @@ def main() -> None:
         body = read_mesh(args.source)
     except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
         sys.exit(f"{args.source.name}: cannot be read: {error}")
-    damaged, clean, labels, record = damage(body, args.seed, settings)
+    try:
+        damaged, clean, labels, record = damage(body, args.seed, settings)
+    except ValueError as error:
+        sys.exit(str(error))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     stem = args.out.name
     outputs: Record = {}

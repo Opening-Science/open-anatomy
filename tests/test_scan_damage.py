@@ -30,6 +30,7 @@ from scan_damage import (
     blocked,
     damage,
     facing,
+    join_copies,
     nearest,
     read_mesh,
     resample,
@@ -634,7 +635,7 @@ def rigged_glb(path: Path, body: Mesh, joints: list[str], joint_of: npt.NDArray[
 
 
 def test_a_written_glb_reads_back(tmp_path: Path) -> None:
-    body = figure()
+    body = join_copies(figure())  # its head stores its widest ring twice
     body.colour = np.random.default_rng(0).random((len(body.points), 3))
     write_glb(tmp_path / "body.glb", body)
     back = read_mesh(tmp_path / "body.glb")
@@ -645,7 +646,7 @@ def test_a_written_glb_reads_back(tmp_path: Path) -> None:
 
 
 def test_fingers_are_read_from_the_joints_of_an_anny_rig(tmp_path: Path) -> None:
-    body = figure(fingers=True)
+    body = join_copies(figure(fingers=True))
     assert body.finger is not None
     joints = ["root", "finger1-1.L", "finger2-3.L", "finger3-2.R", "toe1-1.L"]
     joint_of = np.select([body.finger == 1, body.finger == 2, body.finger == 3], [1, 2, 3], 0)
@@ -736,7 +737,7 @@ def test_a_compressed_file_is_refused_not_misread(
 
 
 def test_whole_number_colours_are_read_as_0_to_1(tmp_path: Path) -> None:
-    body = figure()
+    body = join_copies(figure())
     body.colour = np.ones((len(body.points), 3))
     write_glb(tmp_path / "body.glb", body)
     data = (tmp_path / "body.glb").read_bytes()
@@ -755,3 +756,55 @@ def test_whole_number_colours_are_read_as_0_to_1(tmp_path: Path) -> None:
     )  # fmt: skip
     back = read_mesh(tmp_path / "whole.glb")
     assert back.colour is not None and np.array_equal(back.colour, body.colour)
+
+
+def split_seam(body: Mesh) -> Mesh:
+    """The same surface with the vertices between its left and right half stored
+    twice, as a texture seam stores them."""
+    right = (body.points[body.triangles][:, :, 0].mean(1)) > 0
+    shared = np.intersect1d(body.triangles[right], body.triangles[~right])
+    copy = np.arange(len(body.points))
+    copy[shared] = len(body.points) + np.arange(len(shared))
+    triangles = body.triangles.copy()
+    triangles[right] = copy[triangles[right]]
+    return Mesh(np.vstack([body.points, body.points[shared]]), triangles)
+
+
+def test_a_texture_seam_is_not_a_hole(tmp_path: Path) -> None:
+    body = capsule(0.0, 0.0, 0.5, 1.5, 0.1)
+    seamed = split_seam(body)
+    assert len(seamed.points) > len(body.points)
+    assert topology(seamed.triangles)["openEdges"] > 0  # what the file alone would say
+    write_glb(tmp_path / "seam.glb", seamed)
+    back = read_mesh(tmp_path / "seam.glb")
+    assert len(back.points) == len(body.points)
+    assert np.array_equal(back.triangles, body.triangles)
+    _, clean, _, record = damage(back, 3, Settings(edge_mm=20))
+    assert topology(clean.triangles)["openEdges"] == 0 == record["clean"]["holes"]
+
+
+def test_a_mesh_without_copies_is_left_alone() -> None:
+    body = capsule(0.0, 0.0, 0.5, 1.5, 0.1)
+    assert join_copies(body) is body
+
+
+def test_settings_and_files_that_cannot_work_end_in_one_sentence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_glb(tmp_path / "body.glb", figure())
+    out = ("--out", str(tmp_path / "o" / "b"))
+    with pytest.raises(SystemExit, match="finer than the VITUS bodyscan measures"):
+        run_cli(monkeypatch, "--in", str(tmp_path / "body.glb"), *out, "--edge-mm", "0.1")
+    broken = figure()
+    normals = vertex_normals(broken.points, broken.triangles)
+
+    def no_normals(points: FloatArray, triangles: IntArray) -> FloatArray:
+        return normals
+
+    broken.triangles[0, 0] = len(broken.points)
+    with monkeypatch.context() as patched:  # the writer cannot work out normals for it
+        patched.setattr(scan_damage, "vertex_normals", no_normals)
+        write_glb(tmp_path / "broken.glb", broken)
+    with pytest.raises(SystemExit, match="names a vertex that is not there"):
+        run_cli(monkeypatch, "--in", str(tmp_path / "broken.glb"), *out)
+    assert not (tmp_path / "o").exists()
