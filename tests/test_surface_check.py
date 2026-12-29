@@ -1,5 +1,8 @@
 """Tests for surface_check.py on small synthetic surfaces: no scan is read."""
 
+# numpy's own stubs leave parts of many functions' types unknown.
+# pyright: reportUnknownMemberType=false
+
 from __future__ import annotations
 
 import json
@@ -45,9 +48,7 @@ def glb(path: Path, points: Points, triangles: Triangles, **extra: Any) -> Path:
             {"bufferView": 0, "componentType": 5126, "count": len(points), "type": "VEC3"},
             {"bufferView": 1, "componentType": 5125, "count": triangles.size, "type": "SCALAR"},
         ],
-        "meshes": [
-            {"name": "cube", "primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}
-        ],
+        "meshes": [{"name": "cube", "primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
         **extra,
     }
     head = json.dumps(gltf).encode()

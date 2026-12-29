@@ -29,6 +29,9 @@ its data in another file is refused rather than misread. Paths under a
 data/vitronic/ folder, where real people's scans are kept, are refused.
 """
 
+# numpy's own stubs leave parts of many functions' types unknown.
+# pyright: reportUnknownMemberType=false
+
 from __future__ import annotations
 
 import argparse
