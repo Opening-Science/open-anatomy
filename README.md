@@ -153,6 +153,7 @@ as textured planes inside the body. See
 .venv/bin/python scripts/imaging_check.py   # the imaging layer's orientation and head guard
 scripts/self-check.sh                     # every Blender self-check; skips without Blender
 python3 scripts/bake_check.py             # the bake's lock, and any baked body
+.venv/bin/python scripts/surface_check.py <glb>   # any GLB: holes and faults, not texture seams
 ```
 
 See [CONTRIBUTING](CONTRIBUTING.md) to take part.

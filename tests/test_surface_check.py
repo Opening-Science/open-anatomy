@@ -134,11 +134,36 @@ def test_a_glb_is_read_and_reported(tmp_path: Path, capsys: pytest.CaptureFixtur
     )
 
 
-def test_a_compressed_glb_is_refused(tmp_path: Path) -> None:
-    path = glb(tmp_path / "c.glb", CORNERS, FACES, extensionsUsed=["EXT_meshopt_compression"])
-    with pytest.raises(UnreadableError, match="EXT_meshopt_compression"):
+@pytest.mark.parametrize(
+    "name", ["EXT_meshopt_compression", "KHR_meshopt_compression", "KHR_draco_mesh_compression"]
+)
+def test_a_compressed_glb_is_refused(tmp_path: Path, name: str) -> None:
+    path = glb(tmp_path / "c.glb", CORNERS, FACES, extensionsUsed=[name])
+    with pytest.raises(UnreadableError, match=name):
         meshes(path)
     assert main([str(path)]) == 2
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_data_in_another_file_is_refused(tmp_path: Path, own: bool) -> None:
+    # Either the vertices lie in a second buffer, or the first one is a file.
+    size = CORNERS.size * 4
+    views = [
+        {"buffer": 1 if own else 0, "byteLength": size},
+        {"buffer": 0, "byteOffset": size, "byteLength": FACES.size * 4},
+    ]
+    outside = {"byteLength": size, "uri": "elsewhere.bin"}
+    buffers = [{"byteLength": size + FACES.size * 4}, outside] if own else [outside]
+    path = glb(tmp_path / "b.glb", CORNERS, FACES, bufferViews=views, buffers=buffers)
+    with pytest.raises(UnreadableError, match="outside the GLB"):
+        meshes(path)
+    assert main([str(path)]) == 2
+
+
+def test_a_corner_that_names_no_vertex_is_unreadable_not_unsound(tmp_path: Path) -> None:
+    faces = FACES.copy()
+    faces[3, 1] = len(CORNERS)
+    assert main([str(glb(tmp_path / "n.glb", CORNERS, faces))]) == 2
 
 
 def test_what_is_not_a_glb_is_refused(tmp_path: Path) -> None:

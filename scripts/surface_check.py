@@ -19,9 +19,13 @@ Per mesh it prints the triangles, the copies joined and, after joining:
 - collapsed triangles: two corners at the same place; they are left out of the
   counts above.
 
+Flipped edges only show triangles that disagree with each other, so a surface
+that is wholly inside out passes.
+
 It exits with status 1 when a mesh has faulty, flipped or collapsed parts, and
-with --closed also when it has open edges. It reads plain GLBs only: a
-compressed one (meshopt, Draco) is refused rather than misread. Paths under a
+with --closed also when it has open edges, and with 2 when a file cannot be
+read. It reads plain GLBs only: one that is compressed (meshopt, Draco) or keeps
+its data in another file is refused rather than misread. Paths under a
 data/vitronic/ folder, where real people's scans are kept, are refused.
 """
 
@@ -29,7 +33,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import struct
 import sys
 from collections.abc import Sequence
@@ -40,11 +43,16 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
+from blender import personal_paths
+
 Points = npt.NDArray[np.float64]
 Triangles = npt.NDArray[np.int64]
 
-PERSONAL = re.compile(r"(^|[\\/])data[\\/]vitronic([\\/]|$)")
-COMPRESSED = {"EXT_meshopt_compression", "KHR_draco_mesh_compression"}
+COMPRESSED = {
+    "EXT_meshopt_compression",
+    "KHR_meshopt_compression",
+    "KHR_draco_mesh_compression",
+}
 JSON_CHUNK, BINARY_CHUNK = 0x4E4F534A, 0x004E4942
 COMPONENT = {
     5120: np.dtype("<i1"),
@@ -105,6 +113,9 @@ def values(gltf: dict[str, Any], blob: bytes, index: int) -> npt.NDArray[Any]:
     if "sparse" in accessor or "bufferView" not in accessor:
         raise UnreadableError("sparse accessors are not read")
     view = gltf["bufferViews"][accessor["bufferView"]]
+    # The GLB's own binary chunk is the first buffer, and only when it has no uri.
+    if view["buffer"] != 0 or "uri" in gltf["buffers"][0]:
+        raise UnreadableError("data outside the GLB is not read")
     kind, width = COMPONENT[accessor["componentType"]], WIDTH[accessor["type"]]
     start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
     step = view.get("byteStride", kind.itemsize * width)
@@ -132,6 +143,8 @@ def meshes(path: Path) -> list[tuple[str, Points, Triangles]]:
                 if "indices" in primitive
                 else np.arange(len(p), dtype=np.int64)
             )
+            if corners.size and not 0 <= corners.min() <= corners.max() < len(p):
+                raise UnreadableError("a triangle names a vertex that is not there")
             points.append(p)
             triangles.append(corners.reshape(-1, 3) + offset)
             offset += len(p)
@@ -193,10 +206,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--closed", action="store_true", help="fail on open edges too")
     args = parser.parse_args(argv)
     paths: list[Path] = args.glb
-    for path in paths:
-        if PERSONAL.search(str(path)) or PERSONAL.search(str(path.resolve())):
-            print(f"{path}: refused: data/vitronic/ holds real people's scans", file=sys.stderr)
-            return 2
+    if refused := personal_paths([str(path) for path in paths]):
+        print(f"Refusing real people's scans: {', '.join(refused)}", file=sys.stderr)
+        return 2
     failed = False
     for path in paths:
         try:
