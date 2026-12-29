@@ -30,6 +30,9 @@ hands. Node transforms are not applied. Paths under a
 data/vitronic/ folder, where real people's scans are kept, are refused.
 """
 
+# numpy's own stubs leave parts of many functions' types unknown.
+# pyright: reportUnknownMemberType=false
+
 from __future__ import annotations
 
 import argparse
@@ -159,7 +162,8 @@ def spread(body: Body, count: int) -> Points:
     # Equal steps through the summed area choose the triangles; two irrational
     # steps place the point inside each.
     step = np.arange(count)
-    chosen = np.searchsorted(total, (step + 0.5) / count * total[-1], side="right")
+    at: Points = (step + 0.5) / count * total[-1]
+    chosen: Triangles = np.searchsorted(total, at, side="right").astype(np.int64)
     root = np.sqrt((step * 0.7548776662466927 + 0.5) % 1)[:, None]
     along = ((step * 0.5698402909980532 + 0.5) % 1)[:, None]
     return a[chosen] * (1 - root) + b[chosen] * (root * (1 - along)) + c[chosen] * (root * along)

@@ -1,5 +1,8 @@
 """Tests for shape_change.py on synthetic bodies made of tubes: no scan is read."""
 
+# numpy's own stubs leave parts of many functions' types unknown.
+# pyright: reportUnknownMemberType=false
+
 from __future__ import annotations
 
 import json
@@ -114,8 +117,8 @@ def test_the_closest_point_beats_dense_sampling() -> None:
     s, t = (g.ravel() for g in np.meshgrid(np.linspace(0, 1, 81), np.linspace(0, 1, 81)))
     s, t = s[s + t <= 1], t[s + t <= 1]
     for i in range(100):
-        samples = a[i] + np.outer(s, b[i] - a[i]) + np.outer(t, c[i] - a[i])
-        sampled = float(np.linalg.norm(samples - p[i], axis=1).min())
+        samples = a[i] + s[:, None] * (b[i] - a[i]) + t[:, None] * (c[i] - a[i])
+        sampled = math.sqrt(float(((samples - p[i]) ** 2).sum(1).min()))
         assert sampled - 0.1 < got[i] <= sampled + 1e-9
 
 
