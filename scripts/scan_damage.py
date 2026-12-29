@@ -54,8 +54,7 @@ from typing import Any, cast
 
 import numpy as np
 import numpy.typing as npt
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components
+from scipy.sparse import coo_matrix, csgraph
 from scipy.spatial import ConvexHull, KDTree
 
 from blender import personal_paths
@@ -248,7 +247,8 @@ def groups(a: IntArray, b: IntArray, size: int) -> IntArray:
     """The number of the connected group each of `size` points is in, where
     a[i] and b[i] are linked."""
     graph = coo_matrix((np.ones(len(a)), (a, b)), shape=(size, size))
-    return cast(IntArray, connected_components(graph, directed=False)[1]).astype(np.int64)
+    parts = cast(tuple[int, IntArray], csgraph.connected_components(graph, directed=False))
+    return parts[1].astype(np.int64)
 
 
 def nearest(points: FloatArray, targets: FloatArray) -> tuple[FloatArray, IntArray]:
@@ -606,7 +606,7 @@ def damage_fingers(
         hull = ConvexHull(points[own])
         simplices = own[hull.simplices]
         a, b, c = (points[simplices[:, k]] for k in range(3))
-        inward = (np.cross(b - a, c - a) * hull.equations[:, :3]).sum(1) < 0
+        inward: BoolArray = (np.cross(b - a, c - a) * hull.equations[:, :3]).sum(1) < 0
         simplices[inward] = simplices[inward][:, ::-1]
         # The lump stays open where the fingers meet the hand.
         simplices = simplices[~other[simplices].all(1)]
