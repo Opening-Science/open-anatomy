@@ -40,7 +40,7 @@ import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TypedDict
+from typing import TypedDict, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -191,7 +191,9 @@ def distance_to_surface(points: Points, body: Body) -> Points:
             todo = np.arange(start, min(start + CHUNK, len(points)))
             seen, near = 0, min(FIRST_NEAR, len(group))
             while len(todo):
-                far, index = tree.query(points[todo], k=np.arange(1, near + 1))
+                far, index = cast(
+                    tuple[Points, Triangles], tree.query(points[todo], k=np.arange(1, near + 1))
+                )
                 for k in range(seen, near):
                     tri = group[index[:, k]]
                     q = closest_on_triangles(points[todo], tri[:, 0], tri[:, 1], tri[:, 2])
