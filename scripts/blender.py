@@ -13,9 +13,10 @@ Without one, self-check says so and exits 0, so CI (which has none) skips;
 the other tasks fail. self-check
 runs this repository's glTF round trip and both ported scripts on synthetic
 meshes. Any argument that points under a data/vitronic/ folder is refused,
-input or output, given as `--flag path` or `--flag=path`: the scripts are only
-ever run on synthetic bodies, open atlases and open CT data, never on a scan of
-a person. self-check tests that guard first, with or without Blender.
+input or output, in capital or small letters, given as `--flag path` or
+`--flag=path`: the scripts are only ever run on synthetic bodies, open atlases
+and open CT data, never on a scan of a person. self-check tests that guard
+first, with or without Blender.
 
 Ported from twin-llm's scripts/blender/run.ts and blender-bin.ts (a4058fa8,
 Apache-2.0).
@@ -32,7 +33,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SERIES = (5, 2)
-PERSONAL = re.compile(r"(^|[\\/])data[\\/]vitronic([\\/]|$)")
+# Any case: on a Mac or on Windows, data/Vitronic opens the same folder.
+PERSONAL = re.compile(r"(^|[\\/])data[\\/]vitronic([\\/]|$)", re.IGNORECASE)
 
 
 def find_blender() -> str | None:
@@ -83,6 +85,8 @@ def guard_check() -> list[str]:
         ["--render-dir=data/vitronic/renders"],
         ["--outline", "/home/someone/twin-llm/data/vitronic/p1/outline.glb"],
         ["--report", str(ROOT / "data" / "vitronic" / "fit.json")],
+        ["--in", "data/Vitronic/scan.glb"],
+        ["--in=DATA/VITRONIC/scan.glb"],
     ]
     allowed = [
         ["--in", "data/work/s1086/s1086.organs.glb", "--out-dir", "data/work/clean"],
