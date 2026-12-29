@@ -16,6 +16,12 @@ from shape_change import Body, Points, closest_on_triangles, distance_to_surface
 STATURE = 1700.0
 
 
+@pytest.fixture(autouse=True)
+def fewer_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tubes are plain shapes: a tenth of the points measures them as well."""
+    monkeypatch.setattr(sc, "SAMPLES", 20_000)
+
+
 def tube(cx: float, rx: float, rz: float, y0: float, y1: float, around: int, rings: int) -> Body:
     """A closed elliptic tube standing along +Y, in mm, with fan caps."""
     theta = 2 * math.pi * np.arange(around) / around
@@ -124,6 +130,62 @@ def test_distance_is_exact_when_a_large_triangle_lies_behind_many_small_ones() -
     body = points, np.arange(len(points)).reshape(-1, 3)
     asked = np.random.default_rng(5).uniform([-15, 5, -15], [15, 12, 15], size=(50, 3))
     np.testing.assert_allclose(distance_to_surface(asked, body), asked[:, 1], atol=1e-9)
+
+
+def test_the_closest_point_on_three_corners_in_a_line_is_on_an_edge() -> None:
+    rng = np.random.default_rng(4)
+    start, way = rng.normal(size=(500, 3)), rng.normal(size=(500, 3))
+    t = rng.normal(size=(500, 3))
+    a, b, c = (start + way * t[:, [k]] for k in range(3))
+    p = rng.normal(size=(500, 3)) * 2
+    # The line's part between the outermost corners is the whole triangle.
+    share = ((p - start) * way).sum(1) / (way * way).sum(1)
+    on = start + way * np.clip(share, t.min(1), t.max(1))[:, None]
+    np.testing.assert_allclose(closest_on_triangles(p, a, b, c), on, atol=1e-6)
+
+
+def test_points_are_spread_by_area_not_by_triangle() -> None:
+    # Two squares side by side, equal in area, one in 2 triangles and one in 200.
+    def square(x: float, cells: int) -> Body:
+        g = np.linspace(0.0, 100.0, cells + 1)
+        u, v = (k.ravel() for k in np.meshgrid(g, g, indexing="ij"))
+        corner = np.arange((cells + 1) ** 2).reshape(cells + 1, -1)
+        a, b = corner[:-1, :-1].ravel(), corner[1:, :-1].ravel()
+        c, d = corner[1:, 1:].ravel(), corner[:-1, 1:].ravel()
+        triangles = np.vstack([np.stack([a, b, c], 1), np.stack([a, c, d], 1)])
+        return np.stack([u + x, v, np.zeros(len(u))], 1), triangles
+
+    points = sc.spread(join(square(0.0, 1), square(200.0, 10)), 10_000)
+    left = points[points[:, 0] < 150]
+    assert len(left) == pytest.approx(5_000, abs=1)
+    quarters = np.histogram2d(left[:, 0], left[:, 1], bins=2, range=[[0, 100], [0, 100]])[0]
+    np.testing.assert_allclose(quarters, 1_250, rtol=0.05)
+
+
+def test_a_hole_filled_between_its_rim_vertices_is_seen() -> None:
+    points, triangles = standing_body()
+    centre = points[triangles].mean(1)
+    hole = (
+        (np.abs(centre[:, 0]) < 130)
+        & (np.abs(centre[:, 1] - 1150) < 180)
+        & (centre[:, 2] > 0)
+        & (np.arange(len(triangles)) < 96 * 34 * 2)  # the trunk's side, not an arm
+    )
+    cut = triangles[hole]
+    ends = np.concatenate([cut[:, [0, 1]], cut[:, [1, 2]], cut[:, [2, 0]]])
+    known = {(int(a), int(b)) for a, b in ends}
+    follow = {a: b for a, b in known if (b, a) not in known}
+    rim = [min(follow)]
+    while follow[rim[-1]] != rim[0]:
+        rim.append(follow[rim[-1]])
+    assert len(rim) == len(follow)  # one hole, one rim
+    fan = np.array([[rim[0], a, b] for a, b in zip(rim[1:-1], rim[2:], strict=True)])
+    filled = points, np.vstack([triangles[~hole], fan])
+    trunk = sc.shape_change((points, triangles), filled)["trunk"]
+    assert trunk["movedMaxMm"] is not None and trunk["movedMeanMm"] is not None
+    assert trunk["movedMaxMm"] > 30
+    assert trunk["movedMeanMm"] > 1
+    assert not trunk["within"]
 
 
 def test_distance_equals_brute_force() -> None:
