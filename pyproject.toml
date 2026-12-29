@@ -49,6 +49,7 @@ strict = [
   "scripts/shape_change.py",
   "scripts/surface_check.py",
   "tests/conftest.py",
+  "tests/test_blender_guard.py",
   "tests/test_data_guard.py",
   "tests/test_fetch.py",
   "tests/test_licence_check.py",
