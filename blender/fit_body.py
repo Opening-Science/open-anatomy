@@ -33,7 +33,8 @@ Steps:
    ANNY's hips sit wider than anatomical joint centres. A hip's "after" is
    therefore zero by construction and says nothing about the fit; a shoulder's
    and the spine's do.
-4. Turn each upper arm along the humerus where at least 15 cm of it was scanned.
+4. Turn each upper arm along the humerus's shaft where at least 15 cm of the bone
+   was scanned.
 5. Make that pose the rest pose, in skin and skeleton, and attach each CT node to
    an ANNY bone as assemble.py does, without moving it.
 
@@ -106,6 +107,7 @@ VERTEBRAE = [
 ]  # C1 down to L5
 SACRUM = "FMA_16202"
 MIN_HUMERUS_M = 0.15  # of humerus needed to pose the upper arm along it
+SHAFT_FROM_M = 0.06  # below a humerus's top its shaft starts: a head is up to 56 mm tall
 ROUNDS = 50  # of coordinate descent at a shoulder, at most
 REACHED_M = 1e-4  # a shoulder joint this near its humeral head is there
 
@@ -227,10 +229,14 @@ def reach_shoulder(armature: bpy.types.Object, side: str, target: np.ndarray) ->
 
 
 def humerus_way(points: np.ndarray) -> tuple[np.ndarray, float]:
-    """The direction of a humerus, shoulder to elbow, and how much of it was scanned."""
-    around = points - points.mean(0)
-    way = np.linalg.svd(around, full_matrices=False)[2][0]
-    return (way if way[2] < 0 else -way), float(np.ptp(around @ way))
+    """The direction of a humerus, shoulder to elbow, and how much of it was scanned.
+    The direction is the shaft's: the head sits beside its line and would tilt it."""
+    height = points[:, 2]
+    shaft = points[height < height.max() - SHAFT_FROM_M]
+    if len(shaft) < 3:  # the head alone: too short to pose by, whatever its direction
+        return np.array([0.0, 0.0, -1.0]), float(np.ptp(height))
+    way = np.linalg.svd(shaft - shaft.mean(0), full_matrices=False)[2][0]
+    return (way if way[2] < 0 else -way), float(np.ptp(points @ way))
 
 
 def rest_here(armature: bpy.types.Object, skin: bpy.types.Object) -> None:
@@ -521,7 +527,9 @@ def check_ct(path: str, outline: str, without: tuple[str, ...] = ()) -> tuple[Jo
         ways[side] = way / np.linalg.norm(way)
         head = ball(joints[f"upperarm01.{side}"], 0.024)
         steps = np.linspace(0.05, 0.25, 9)[::-1, None]
-        shaft = check_tube("shaft", joints[f"upperarm01.{side}"] + steps * ways[side],
+        # As in a real humerus, the head sits beside the shaft's line, towards the body.
+        beside = np.array([0.018 if side == "L" else -0.018, 0, 0])
+        shaft = check_tube("shaft", joints[f"upperarm01.{side}"] + beside + steps * ways[side],
                            np.full((9, 2), 0.011))  # fmt: skip
         bpy.ops.object.select_all(action="DESELECT")
         for o in (head, shaft):
