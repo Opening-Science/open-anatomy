@@ -16,8 +16,9 @@ The input can be any triangle mesh in a plain `.glb`, in metres, standing on the
 floor. Vertices at exactly the same place are joined first, because a file stores
 them twice along a texture seam. Compressed files are refused.
 
-It is meant for synthetic bodies only. It refuses a path under `data/vitronic/`,
-where real people's scans are kept, but cannot recognise a real scan elsewhere.
+It is meant for synthetic bodies only. It refuses a path in a folder where
+real people's scans are kept (`REAL_SCANS` in `scripts/blender.py`), but cannot
+recognise a real scan elsewhere.
 
 **What is published.** The flyer for the VITUS bodyscan (Humanetics Digital
 Europe, who now sell it; read 12 Nov 2026) gives: optical triangulation with

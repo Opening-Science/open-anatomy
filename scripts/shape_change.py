@@ -26,8 +26,8 @@ A filled hole counts as moved, since the surface before had nothing there.
 Regions are found by height and by distance from the midline, so both files
 must hold one standing body in metres, +Y up and facing +Z, with its arms
 hanging clear of the hips; on a body without arms the sides of the hips count as
-hands. Node transforms are not applied. Paths under a
-data/vitronic/ folder, where real people's scans are kept, are refused.
+hands. Node transforms are not applied. Paths in a folder where
+real people's scans are kept (REAL_SCANS in blender.py) are refused.
 """
 
 # numpy's own stubs leave parts of many functions' types unknown.

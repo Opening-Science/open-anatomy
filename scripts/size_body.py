@@ -272,7 +272,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     seg = ROOT / "data" / "work" / args.case / "seg"
     if personal_paths([str(seg)]):
-        print("Refused: data/vitronic/ holds scans of real people.", file=sys.stderr)
+        print("Refused: scans of real people are kept there.", file=sys.stderr)
         return 2
     try:
         target = measure_ct(seg)

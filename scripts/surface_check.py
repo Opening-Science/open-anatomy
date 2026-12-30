@@ -25,8 +25,8 @@ that is wholly inside out passes.
 It exits with status 1 when a mesh has faulty, flipped or collapsed parts, and
 with --closed also when it has open edges, and with 2 when a file cannot be
 read. It reads plain GLBs only: one that is compressed (meshopt, Draco) or keeps
-its data in another file is refused rather than misread. Paths under a
-data/vitronic/ folder, where real people's scans are kept, are refused.
+its data in another file is refused rather than misread. Paths in a
+folder where real people's scans are kept (REAL_SCANS in blender.py) are refused.
 """
 
 # numpy's own stubs leave parts of many functions' types unknown.
