@@ -159,6 +159,10 @@ uv run --script scripts/bake_anny.py female data/bodies/anny-adult-f.rigged.glb
 
 The bake is pinned by SHA-256 in [sources.json](sources.json);
 `python3 scripts/bake_check.py --bake` bakes both again and compares.
+`--weight` and `--height` bake a body of another size;
+[`scripts/size_body.py`](scripts/size_body.py) picks the two that match a
+segmented CT case best, by the rise from hips to shoulders and the trunk's
+width and depth. No body of another size is pinned yet.
 
 Each reference body puts one CT's organs and trunk skeleton inside an ANNY
 body and attaches every structure to ANNY's skeleton. The male uses case s0903,
@@ -179,6 +183,11 @@ person's inside a young adult's shape. The released GLB's asset copyright credit
 meshes up and fit an atlas to a body limb by limb; `scripts/blender.py` runs
 them all.
 
+[`blender/fit_body.py`](blender/fit_body.py) fits the other way round: the CT's
+organs and skeleton keep their true size, and ANNY is scaled, placed and posed
+until its hips, spine, shoulders and upper arms follow the CT's. No reference
+body is built this way yet.
+
 ## Imaging layer (prototype)
 
 `scripts/imaging.py` cuts axial, coronal and sagittal slices through a
@@ -193,6 +202,9 @@ as textured planes inside the body. See
 .venv/bin/python scripts/imaging_check.py   # the imaging layer's orientation and head guard
 scripts/self-check.sh                     # every Blender self-check; skips without Blender
 python3 scripts/bake_check.py             # the bake's lock, and any baked body
+.venv/bin/python scripts/surface_check.py <glb>   # any GLB: holes and faults, not texture seams
+.venv/bin/python scripts/scan_damage.py --in <glb> --out <stem>   # a synthetic body as a scanner would give it: docs/scan-damage.md
+.venv/bin/python scripts/scan_sheet.py --clean <glb> --damaged <glb> --body <glb> --out <png>   # that pair as a picture, no face drawn
 ```
 
 See [CONTRIBUTING](CONTRIBUTING.md) to take part.
