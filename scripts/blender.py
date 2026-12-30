@@ -4,6 +4,8 @@ Runs the headless Blender scripts in blender/ with a checked Blender.
   python scripts/blender.py self-check
   python scripts/blender.py cleanup --in <glb> --out-dir <dir> [cleanup_mesh.py options]
   python scripts/blender.py assemble --body <glb> --ct <glb> --out <glb> --report <json>
+  python scripts/blender.py fit-body --body <glb> --ct <glb> --outline <glb> \
+      --out <glb> --report <json>
   python scripts/blender.py fit --atlas <glb> --scheme hra --body <glb> \
       --out <glb> --report <json> [fit_atlas.py options]
       (--scheme bodyparts3d also needs --allow-share-alike: its licence may be CC BY-SA)
@@ -11,8 +13,8 @@ Runs the headless Blender scripts in blender/ with a checked Blender.
 Blender comes from BLENDER_BIN, else `blender` on PATH, and must be 5.2.x LTS.
 Without one, self-check says so and exits 0, so CI (which has none) skips;
 the other tasks fail. self-check
-runs this repository's glTF round trip and both ported scripts on synthetic
-meshes. Any argument that points under a data/vitronic/ folder is refused,
+runs this repository's glTF round trip, both ported scripts and fit_body.py on
+synthetic meshes. Any argument that points under a data/vitronic/ folder is refused,
 input or output, in capital or small letters, given as `--flag path` or
 `--flag=path`: the scripts are only ever run on synthetic bodies, open atlases
 and open CT data, never on a scan of a person. self-check tests that guard
@@ -33,6 +35,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SERIES = (5, 2)
+# Each task and the script in blender/ it runs.
+SCRIPTS = {
+    "cleanup": "cleanup_mesh.py",
+    "fit": "fit_atlas.py",
+    "fit-body": "fit_body.py",
+    "assemble": "assemble.py",
+}
 # Any case: on a Mac or on Windows, data/Vitronic opens the same folder.
 PERSONAL = re.compile(r"(^|[\\/])data[\\/]vitronic([\\/]|$)", re.IGNORECASE)
 
@@ -99,7 +108,7 @@ def guard_check() -> list[str]:
 
 def main() -> int:
     task, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("", [])
-    if task not in ("self-check", "cleanup", "fit", "assemble"):
+    if task != "self-check" and task not in SCRIPTS:
         print((__doc__ or "").split("\n\n")[1], file=sys.stderr)
         return 2
     if task == "self-check":
@@ -126,12 +135,12 @@ def main() -> int:
             (ROOT / "scripts" / "self_check.py", []),
             (ROOT / "blender" / "fit_atlas.py", ["--self-check"]),
             (ROOT / "blender" / "cleanup_mesh.py", ["--self-check"]),
+            (ROOT / "blender" / "fit_body.py", ["--self-check"]),
         ]
         failed = [s.name for s, a in checks if run(blender, s, a) != 0]
         print("all Blender self-checks passed" if not failed else f"failed: {', '.join(failed)}")
         return 1 if failed else 0
-    script = {"cleanup": "cleanup_mesh.py", "fit": "fit_atlas.py", "assemble": "assemble.py"}[task]
-    return run(blender, ROOT / "blender" / script, args)
+    return run(blender, ROOT / "blender" / SCRIPTS[task], args)
 
 
 if __name__ == "__main__":

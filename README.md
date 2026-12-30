@@ -139,6 +139,11 @@ person's inside a young adult's shape. The released GLB's asset copyright credit
 meshes up and fit an atlas to a body limb by limb; `scripts/blender.py` runs
 them all.
 
+[`blender/fit_body.py`](blender/fit_body.py) fits the other way round: the CT's
+organs and skeleton keep their true size, and ANNY is scaled, placed and posed
+until its hips, spine, shoulders and upper arms follow the CT's. No reference
+body is built this way yet.
+
 ## Imaging layer (prototype)
 
 `scripts/imaging.py` cuts axial, coronal and sagittal slices through a
