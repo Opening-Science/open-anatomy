@@ -155,6 +155,7 @@ scripts/self-check.sh                     # every Blender self-check; skips with
 python3 scripts/bake_check.py             # the bake's lock, and any baked body
 .venv/bin/python scripts/surface_check.py <glb>   # any GLB: holes and faults, not texture seams
 .venv/bin/python scripts/scan_damage.py --in <glb> --out <stem>   # a synthetic body as a scanner would give it: docs/scan-damage.md
+.venv/bin/python scripts/scan_sheet.py --clean <glb> --damaged <glb> --out <png>   # that pair as a picture, no face drawn
 ```
 
 See [CONTRIBUTING](CONTRIBUTING.md) to take part.
