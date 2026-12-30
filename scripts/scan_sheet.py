@@ -5,15 +5,16 @@ row is each seen from under the floor (the soles and the crotch) and both
 hands close up from outside the body. Where a hole lets the inside of the body
 show, it is red, so a hole never reads as a shadow.
 
-  python scripts/scan_sheet.py --clean <clean.glb> --damaged <damaged.glb> --out <png>
-      [--body <rigged ANNY glb>]
+  python scripts/scan_sheet.py --clean <clean.glb> --damaged <damaged.glb>
+      --body <rigged ANNY glb> --out <png>
 
 No face is ever drawn, synthetic or not: every panel draws only faces wholly
-below the base of the neck, the whole-body panels stop there, and the sheet
-says so. The cut is the lowest vertex that follows a head or neck joint of
---body's rig; without --body it is NECK_AT of the height. The hands come from
-the same rig, or without one from the lowest part of each arm. Both files must
-hold the same body in the same place, as scan_damage.py writes them.
+below the base of the neck, and the sheet says so. The cut is the lowest vertex
+of --body that follows a head or neck joint. What is drawn is checked, not
+trusted: each drawn vertex of the clean body must lie within NEAR_M of the
+surface of --body below the cut, and each drawn vertex of the damaged body
+within NEAR_M of the clean body's drawn vertices. Anything else is refused, so
+all three files must hold one body in one place, as scan_damage.py writes them.
 
 Points are spread over the surface and the nearest one on each pixel is kept.
 For synthetic bodies only: a path under data/vitronic/, where real people's
@@ -37,7 +38,8 @@ import numpy as np
 import numpy.typing as npt
 
 from blender import personal_paths
-from scan_damage import BoolArray, FloatArray, IntArray, Mesh, read_mesh
+from scan_damage import BoolArray, FloatArray, IntArray, Mesh, Record, nearest, read_mesh
+from shape_change import distance_to_surface
 from surface_check import chunks, values
 
 Image = npt.NDArray[np.uint8]  # height x width x 3, RGB
@@ -52,15 +54,11 @@ BELOW: Vector = (0.0, -1.0, 0.0)
 UP: Vector = (0.0, 1.0, 0.0)
 FORWARD: Vector = (0.0, 0.0, 1.0)
 
-NECK_AT = 0.82  # share of the height where a body without a rig is cut: under the chin
 HEAD_JOINTS = ("head", "neck", "eye")  # ANNY's joints above the base of the neck
 HAND_JOINTS = ("wrist", "metacarpal", "finger")  # ANNY's joints of a hand
-HAND_M = 0.2  # without a rig, a hand is the lowest 20 cm of an arm
-ARM_SHARE = 0.65  # without a rig, an arm is what lies beyond 65% of the half-width
 PAD_M = 0.015  # room around a hand's box
 MARGIN_M = 0.03  # room around the body in a panel
-SAME_HEIGHT_M = 0.02  # --body and the clean body may differ in height by this much
-CROWN_M = 0.05  # a damaged body may have lost this much of the top of its head
+NEAR_M = 0.01  # how far a drawn vertex may lie from the body it must belong to; pairs reach 4 mm
 BODY_HEIGHT = 640  # pixels from the floor to the neck in the sheet's top row
 LOWER_HEIGHT = 300  # pixels of the sheet's second row
 LABEL = 22  # pixels of the band that names each panel
@@ -104,38 +102,100 @@ FONT = {
 
 @dataclass
 class Rig:
-    """A rigged body's vertices and the joint each of them follows most."""
+    """A rigged body's surface, and the joint each of its vertices follows most.
+    `above` marks the joints of the head and neck and every joint below them in
+    the rig's tree, such as a jaw."""
 
     points: FloatArray
+    triangles: IntArray
     names: list[str]
+    above: BoolArray
     strongest: IntArray
 
-    def following(self, starts: tuple[str, ...], ends: str = "") -> FloatArray:
-        """The vertices whose joint's name starts and ends like this."""
-        wanted = np.array([n.startswith(starts) and n.endswith(ends) for n in self.names])
-        return self.points[wanted[self.strongest]]
+    def cut(self) -> float:
+        """The height of the lowest vertex that follows the head or the neck."""
+        head = self.points[self.above[self.strongest], 1]
+        if not len(head):
+            raise ValueError("--body has no vertex that follows a head or neck joint")
+        return float(head.min())
+
+    def hands(self) -> list[Box]:
+        """The box around each hand, from the wrist to the fingertips, ordered
+        from -X to +X."""
+        boxes: list[Box] = []
+        for side in (".L", ".R"):
+            hand = np.array([n.startswith(HAND_JOINTS) and n.endswith(side) for n in self.names])
+            p = self.points[hand[self.strongest]]
+            if not len(p):
+                raise ValueError("--body has no vertex that follows a hand's joints")
+            boxes.append((p.min(0) - PAD_M, p.max(0) + PAD_M))
+        return sorted(boxes, key=lambda b: float(b[0][0]))
 
 
-def read_rig(path: Path) -> Rig | None:
-    """The rig of a glTF binary, or None when it has none."""
+def read_rig(path: Path) -> Rig:
+    """The skinned surface of a glTF binary and its rig."""
     gltf, blob = chunks(path.read_bytes())
     if not gltf.get("skins"):
-        return None
-    names = [str(gltf["nodes"][j].get("name", "")) for j in gltf["skins"][0]["joints"]]
+        raise ValueError("--body has no rig")
+    nodes: list[Record] = gltf["nodes"]
+    joints: list[int] = gltf["skins"][0]["joints"]
+    names = [str(nodes[j].get("name", "")) for j in joints]
+    above = {j for j, name in zip(joints, names, strict=True) if name.startswith(HEAD_JOINTS)}
+    waiting = list(above)
+    while waiting:
+        new = set(nodes[waiting.pop()].get("children", [])) - above
+        above |= new
+        waiting += new
     points: list[FloatArray] = []
+    triangles: list[IntArray] = []
     strongest: list[IntArray] = []
+    offset = 0
     for mesh in gltf["meshes"]:
         for prim in mesh["primitives"]:
             attributes = prim["attributes"]
             if "JOINTS_0" not in attributes or "WEIGHTS_0" not in attributes:
                 continue
-            joints = values(gltf, blob, attributes["JOINTS_0"]).astype(np.int64)
+            follows = values(gltf, blob, attributes["JOINTS_0"]).astype(np.int64)
             weights = values(gltf, blob, attributes["WEIGHTS_0"])
             points.append(values(gltf, blob, attributes["POSITION"]).astype(np.float64))
-            strongest.append(joints[np.arange(len(joints)), weights.argmax(1)])
+            index = values(gltf, blob, prim["indices"]).astype(np.int64).reshape(-1, 3)
+            triangles.append(index + offset)
+            strongest.append(follows[np.arange(len(follows)), weights.argmax(1)])
+            offset += len(points[-1])
     if not points:
-        return None
-    return Rig(np.vstack(points), names, np.concatenate(strongest))
+        raise ValueError("--body has no rig")
+    return Rig(
+        np.vstack(points),
+        np.vstack(triangles),
+        names,
+        np.array([j in above for j in joints]),
+        np.concatenate(strongest),
+    )
+
+
+def check_no_face(clean: Mesh, damaged: Mesh, rig: Rig) -> float:
+    """The height every panel is cut at, once it is certain that nothing drawn
+    below it belongs to a head: raises ValueError when it is not."""
+    for name, points in (
+        ("--clean", clean.points),
+        ("--damaged", damaged.points),
+        ("--body", rig.points),
+    ):
+        if not np.isfinite(points).all():
+            raise ValueError(f"{name} has a vertex without a place")
+    cut = rig.cut()
+    body = rig.triangles[(rig.points[rig.triangles][:, :, 1] <= cut).any(1)]
+    drawn = [
+        mesh.points[np.unique(mesh.triangles[below_neck(mesh, cut)])] for mesh in (clean, damaged)
+    ]
+    if not len(body) or not len(drawn[0]):
+        raise ValueError("nothing lies below the neck of --body")
+    # In mm, as shape_change.py measures.
+    if distance_to_surface(drawn[0] * 1000, (rig.points * 1000, body)).max() > NEAR_M * 1000:
+        raise ValueError("the clean body is not --body in the same place")
+    if len(drawn[1]) and nearest(drawn[1], drawn[0])[0].max() > NEAR_M:
+        raise ValueError("the damaged body is not the clean one in the same place")
+    return cut
 
 
 def sample_surface(mesh: Mesh, density: float) -> tuple[FloatArray, FloatArray]:
@@ -156,16 +216,6 @@ def sample_surface(mesh: Mesh, density: float) -> tuple[FloatArray, FloatArray]:
     a, b, c = a[face], b[face], c[face]
     normal = cross[face] / np.where(length[face] == 0, 1.0, length[face])[:, None]
     return a + u[:, None] * (b - a) + v[:, None] * (c - a), normal
-
-
-def neck_height(rig: Rig | None, mesh: Mesh) -> float:
-    """How far above its floor (metres) `mesh` is cut in every panel."""
-    floor, top = float(mesh.points[:, 1].min()), float(mesh.points[:, 1].max())
-    if rig is not None:
-        head = rig.following(HEAD_JOINTS)
-        if len(head):
-            return float(head[:, 1].min() - rig.points[:, 1].min())
-    return NECK_AT * (top - floor)
 
 
 def project(
@@ -279,38 +329,15 @@ def from_below(mesh: Mesh, box: Box, size: tuple[int, int]) -> Image:
     return render(mesh, below_neck(mesh, float(high[1])), BELOW, FORWARD, window, size)
 
 
-def hand_boxes(rig: Rig | None, frame: Mesh) -> list[Box]:
-    """The box around each hand, from the wrist to the fingertips, ordered from
-    -X to +X: from the rig (its wrist, metacarpal and finger joints), or
-    without one the lowest HAND_M of each arm, an arm being what lies beyond
-    ARM_SHARE of the body's half-width."""
-    if rig is not None:
-        found = [rig.following(HAND_JOINTS, side) for side in (".L", ".R")]
-        if all(len(p) for p in found):
-            rigged = [(p.min(0) - PAD_M, p.max(0) + PAD_M) for p in found]
-            return sorted(rigged, key=lambda b: float(b[0][0]))
-    p = frame.points
-    middle = (p[:, 0].max() + p[:, 0].min()) / 2
-    half = (p[:, 0].max() - p[:, 0].min()) / 2
-    floor, top = p[:, 1].min(), p[:, 1].max()
-    boxes: list[Box] = []
-    for sign in (-1.0, 1.0):
-        rise = (p[:, 1] - floor) / (top - floor)
-        arm = (sign * (p[:, 0] - middle) > ARM_SHARE * half) & (rise > 0.3) & (rise < 0.75)
-        if arm.any():
-            hand = p[arm & (p[:, 1] < p[arm, 1].min() + HAND_M)]
-            boxes.append((hand.min(0) - PAD_M, hand.max(0) + PAD_M))
-    return boxes
-
-
 def hands(mesh: Mesh, boxes: Sequence[Box], neck: float, size: tuple[int, int]) -> Image:
     """Each hand seen from outside the body, side by side. Only the faces in a
-    hand's box are drawn, so the thigh does not stand in the way."""
+    hand's box are drawn, so the thigh does not stand in the way; the sliver of it
+    that lies inside the box shows behind the hand."""
     width, height = size
     image = np.full((height, width, 3), PAPER, dtype=np.uint8)
     middle = (mesh.points[:, 0].max() + mesh.points[:, 0].min()) / 2
     corners = mesh.points[mesh.triangles]
-    for slot, (low, high) in enumerate(boxes[:2]):
+    for slot, (low, high) in enumerate(boxes):
         keep = ((corners >= low) & (corners <= high)).all((1, 2)) & below_neck(mesh, neck)
         toward = (1.0 if (low[0] + high[0]) / 2 > middle else -1.0, 0.0, 0.0)
         across, upward, _ = project((low + high)[None] / 2, toward, UP)
@@ -346,7 +373,7 @@ def labelled(image: Image, name: str) -> Image:
 def sheet(
     clean: Mesh,
     damaged: Mesh,
-    rig: Rig | None = None,
+    rig: Rig,
     body_height: int = BODY_HEIGHT,
     lower_height: int = LOWER_HEIGHT,
 ) -> Image:
@@ -354,20 +381,13 @@ def sheet(
     blanked, and red is the inside of the body. The top row is cropped to the
     clean body from the floor to the neck; the second row has the same panel
     width."""
-    # One height for both, from the clean body: a damaged one that has lost its
-    # soles starts higher, and cut from its own floor it would show more.
-    # A body moved down, or a smaller one, would show its face under that height.
-    floor, top = clean.points[:, 1].min(), clean.points[:, 1].max()
-    neck = float(floor) + neck_height(rig, clean)
-    lower = floor - damaged.points[:, 1].min(), top - damaged.points[:, 1].max()
-    if lower[0] > SAME_HEIGHT_M or lower[1] > CROWN_M:
-        raise ValueError("the damaged body is not the clean one in the same place")
+    neck = check_no_face(clean, damaged, rig)
     box = body_box(clean, neck)
     low, high = box
     width = int(np.ceil(body_height * (high[0] - low[0]) / (high[1] - low[1])))
     width += width % 2
     top_size, lower_size = (width, body_height), (width, lower_height)
-    boxes = hand_boxes(rig, clean)
+    boxes = rig.hands()
     pictures = [
         whole_body(clean, box, FRONT, top_size),
         whole_body(clean, box, BACK, top_size),
@@ -414,20 +434,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Draws a synthetic body before and after damage.")
     parser.add_argument("--clean", type=Path, required=True)
     parser.add_argument("--damaged", type=Path, required=True)
-    parser.add_argument("--body", type=Path, help="the rigged body, to find the neck and hands")
+    parser.add_argument(
+        "--body", type=Path, required=True, help="the rigged body the pair was made from"
+    )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
-    paths: list[Path] = [args.clean, args.damaged, args.out, *([args.body] if args.body else [])]
+    paths: list[Path] = [args.clean, args.damaged, args.body, args.out]
     if refused := personal_paths([str(path) for path in paths]):
         print(f"Refusing real people's scans: {', '.join(refused)}", file=sys.stderr)
         return 2
     try:
-        clean, damaged = read_mesh(args.clean), read_mesh(args.damaged)
-        rig = read_rig(args.body) if args.body else None
-        if args.body and rig is None:
-            raise ValueError("--body has no rig")
-        if rig and abs(np.ptp(rig.points[:, 1]) - np.ptp(clean.points[:, 1])) > SAME_HEIGHT_M:
-            raise ValueError("--body is not as tall as the clean body")
+        clean, damaged, rig = read_mesh(args.clean), read_mesh(args.damaged), read_rig(args.body)
         image = sheet(clean, damaged, rig, BODY_HEIGHT, LOWER_HEIGHT)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         write_png(args.out, image)

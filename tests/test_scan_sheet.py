@@ -25,16 +25,14 @@ from scan_sheet import (
     LABEL,
     LEGEND,
     NAMES,
-    NECK_AT,
     NOTE,
     PAPER,
     UP,
     Image,
+    Rig,
     body_box,
     from_below,
-    hand_boxes,
     hands,
-    neck_height,
     read_rig,
     render,
     sheet,
@@ -47,7 +45,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_scan_damage import capsule, figure, rigged_glb  # noqa: E402
 
 SIZE = (200, 300)
-NECK = NECK_AT * 1.72  # the figure stands on the floor
+
+
+def rig_of(body: Mesh, names: tuple[str, ...] = ("spine01", "wrist.L", "wrist.R", "neck01")) -> Rig:
+    """A rig for the figure: hands at the ends of the arms, the neck from 1.41 m up."""
+    x, y = body.points[:, 0], body.points[:, 1]
+    hand = (np.abs(x) > 0.16) & (y < 0.95)
+    follows = np.select([y > 1.41, hand & (x > 0), hand], [3, 1, 2], 0).astype(np.int64)
+    head = np.array([n.startswith(scan_sheet.HEAD_JOINTS) for n in names])
+    return Rig(body.points, body.triangles, list(names), head, follows)
+
+
+NECK = rig_of(figure()).cut()
 
 
 def headless(body: Mesh) -> Mesh:
@@ -55,10 +64,19 @@ def headless(body: Mesh) -> Mesh:
     return Mesh(body.points, body.triangles[(body.points[body.triangles][:, :, 1] < 1.51).all(1)])
 
 
-def test_a_head_never_reaches_the_sheet() -> None:
-    # With and without its head, the same eight pictures: in the damaged ones too.
-    body, damaged = figure(), damage(figure(), 7, Settings(resample=False))[0]
-    whole = sheet(body, damaged, body_height=200, lower_height=100)
+def small_sheet(clean: Mesh, damaged: Mesh, rig: Rig) -> Image:
+    return sheet(clean, damaged, rig, body_height=200, lower_height=100)
+
+
+@pytest.fixture(scope="module")
+def damaged() -> Mesh:
+    """The figure as the scanner would give it."""
+    return damage(figure(), 7, Settings(resample=False))[0]
+
+
+def test_a_head_never_reaches_the_sheet(damaged: Mesh) -> None:
+    # With and without its head, the figure gives the same pictures.
+    body = figure()
     box = body_box(body, NECK)
     for mesh in (body, damaged):
         for view in (FRONT, scan_sheet.BACK):
@@ -66,39 +84,120 @@ def test_a_head_never_reaches_the_sheet() -> None:
                 whole_body(mesh, box, view, SIZE), whole_body(headless(mesh), box, view, SIZE)
             )
         assert np.array_equal(from_below(mesh, box, SIZE), from_below(headless(mesh), box, SIZE))
-    assert (whole != PAPER).any()
 
 
 def test_a_body_that_lost_its_soles_is_cut_no_higher() -> None:
     body = figure()
     corners = body.points[body.triangles]
-    footless = Mesh(body.points, body.triangles[(corners[:, :, 1] > 0.3).all(1)])
-    used = np.unique(footless.triangles)
-    footless = Mesh(body.points[used], np.searchsorted(used, footless.triangles))
-    assert footless.points[:, 1].min() > 0.3
-    keep = scan_sheet.below_neck(footless, NECK)
-    assert footless.points[footless.triangles[keep]][:, :, 1].max() <= NECK
-    drawn = sheet(body, footless, body_height=200, lower_height=100)
-    assert drawn.shape == sheet(body, body, body_height=200, lower_height=100).shape
+    footless = body.triangles[(corners[:, :, 1] > 0.3).all(1)]
+    used = np.unique(footless)
+    left = Mesh(body.points[used], np.searchsorted(used, footless))
+    assert scan_sheet.check_no_face(body, left, rig_of(body)) == NECK
+    drawn = left.triangles[scan_sheet.below_neck(left, NECK)]
+    assert left.points[drawn][:, :, 1].max() <= NECK
 
 
-@pytest.mark.parametrize("change", ["moved down", "smaller"])
-def test_a_body_whose_face_could_come_below_the_cut_is_refused(change: str) -> None:
+def lowered_with(extra: list[float]) -> Mesh:
+    """The figure 25 cm lower, with one loose vertex more."""
     body = figure()
-    points = body.points - [0, 0.2, 0] if change == "moved down" else body.points * 0.8
-    with pytest.raises(ValueError, match="not the clean one in the same place"):
-        sheet(body, Mesh(points, body.triangles))
+    return Mesh(np.vstack([body.points - [0, 0.25, 0], [extra]]), body.triangles)
 
 
-def test_neck_comes_from_the_rig_or_from_the_height(tmp_path: Path) -> None:
+def turned(body: Mesh) -> Mesh:
+    """Upside down in the same box."""
+    points = body.points * [1, -1, -1]
+    points[:, 1] += np.ptp(points[:, 1])
+    return Mesh(points, body.triangles)
+
+
+def short_necked(body: Mesh) -> Mesh:
+    """As tall as before, with a small child's proportions: the neck at 72%."""
+    y, top = body.points[:, 1], float(body.points[:, 1].max())
+    points = body.points.copy()
+    low, share = y < NECK, 0.72 * top / NECK
+    points[:, 1] = np.where(low, y * share, top - (top - y) * 0.28 * top / (top - NECK))
+    return Mesh(points, body.triangles)
+
+
+BODY = figure()
+OTHER_DAMAGED = {
+    "moved down": lowered_with([0.0, 0.0, 0.0]),
+    "moved down, a vertex at the old top": lowered_with([0.0, 1.72, 0.0]),
+    "moved down, a vertex without a place": lowered_with([np.nan] * 3),
+    "smaller": Mesh(BODY.points * 0.8, BODY.triangles),
+    "upside down": turned(BODY),
+    "a lower neck": short_necked(BODY),
+}
+
+
+@pytest.mark.parametrize("name", OTHER_DAMAGED)
+def test_a_damaged_body_that_could_show_a_face_is_refused(name: str) -> None:
+    with pytest.raises(ValueError, match="same place|without a place"):
+        sheet(BODY, OTHER_DAMAGED[name], rig_of(BODY))
+
+
+@pytest.mark.parametrize("name", OTHER_DAMAGED)
+def test_a_pair_that_is_not_the_rigged_body_is_refused(name: str) -> None:
+    other = OTHER_DAMAGED[name]
+    with pytest.raises(ValueError, match="same place|without a place"):
+        sheet(other, other, rig_of(BODY))
+
+
+def test_a_rig_that_shows_no_neck_is_refused() -> None:
+    headless_rig = rig_of(BODY, ("spine01", "wrist.L", "wrist.R", "spine02"))
+    with pytest.raises(ValueError, match="no vertex that follows a head or neck joint"):
+        sheet(BODY, BODY, headless_rig)
+    lost = rig_of(BODY)
+    lost.points = lost.points.copy()
+    lost.points[0] = np.nan
+    with pytest.raises(ValueError, match="--body has a vertex without a place"):
+        sheet(BODY, BODY, lost)
+
+
+@pytest.mark.parametrize("pose", ["arms up", "lying"])
+def test_the_cut_follows_the_neck_in_any_pose(pose: str) -> None:
+    # A share of the height would show the head: the arms reach above it, or it lies low.
+    rig = rig_of(BODY)
+    points = BODY.points.copy()
+    if pose == "arms up":
+        arm = np.abs(points[:, 0]) > 0.16
+        arm &= points[:, 1] > 0.8
+        points[arm, 1] = 2.88 - points[arm, 1]
+    else:
+        points = points[:, [0, 2, 1]] * [1, 1, -1]
+    posed = Mesh(points, BODY.triangles)
+    rig.points = points
+    keep = scan_sheet.below_neck(posed, scan_sheet.check_no_face(posed, posed, rig))
+    head = BODY.points[BODY.triangles][:, :, 1].min(1) > 1.51
+    assert keep.any() and not (keep & head).any()
+
+
+def test_a_rig_is_read_with_the_joints_below_its_head(tmp_path: Path) -> None:
     body = figure()
-    assert neck_height(None, body) == pytest.approx(NECK, abs=1e-6)
-    joint_of = np.where(body.points[:, 1] > 1.5, 1, 0).astype(np.int64)
-    rigged_glb(tmp_path / "rig.glb", body, ["spine01", "neck01"], joint_of)
-    lowest = body.points[joint_of == 1, 1].min()
-    assert neck_height(read_rig(tmp_path / "rig.glb"), body) == pytest.approx(lowest, abs=1e-6)
-    write_glb(tmp_path / "plain.glb", body)
-    assert read_rig(tmp_path / "plain.glb") is None
+    joint_of = np.where(body.points[:, 1] > 1.6, 2, np.where(body.points[:, 1] > 1.5, 1, 0))
+    path = tmp_path / "rig.glb"
+    rigged_glb(path, body, ["spine01", "head", "jaw"], joint_of.astype(np.int64))
+    rig = read_rig(path)
+    assert rig.above.tolist() == [False, True, False]
+    assert rig.cut() == pytest.approx(body.points[joint_of == 1, 1].min(), abs=1e-6)
+    assert np.array_equal(rig.triangles, body.triangles)
+    # The same file with the jaw hung below the head.
+    data = path.read_bytes()
+    old, new = (
+        b'{"name": "head"}, {"name": "jaw"}',
+        b'{"name":"head","children":[3]},{"name":"jaw"}',
+    )
+    size = int.from_bytes(data[12:16], "little")
+    text = data[20 : 20 + size].rstrip()
+    assert text.count(old) == 1
+    text = text.replace(old, new)
+    text += b" " * (-len(text) % 4)
+    total = len(data) - size + len(text)
+    path.write_bytes(
+        data[:8] + total.to_bytes(4, "little") + len(text).to_bytes(4, "little")
+        + data[16:20] + text + data[20 + size :]
+    )  # fmt: skip
+    assert read_rig(path).above.tolist() == [False, True, True]
 
 
 def red(image: Image) -> npt.NDArray[np.bool_]:
@@ -106,10 +205,9 @@ def red(image: Image) -> npt.NDArray[np.bool_]:
     return (image == np.array(HOLE, dtype=np.uint8)).all(2)
 
 
-def test_sheet_has_eight_named_panels_and_says_the_head_is_blanked() -> None:
+def test_sheet_has_eight_named_panels_and_says_the_head_is_blanked(damaged: Mesh) -> None:
     body = figure()
-    damaged = damage(body, 7, Settings(resample=False))[0]
-    image = sheet(body, damaged, body_height=200, lower_height=100)
+    image = small_sheet(body, damaged, rig_of(body))
     head = np.full((34, image.shape[1], 3), PAPER, dtype=np.uint8)
     write_text(head, NOTE, 6, 2)
     write_text(head, LEGEND, 6, 18)
@@ -185,21 +283,15 @@ def test_from_below_shows_the_soles_with_the_front_at_the_top() -> None:
     assert (tip == PAPER).all()  # nothing beyond the front edge
 
 
-def test_hands_come_from_the_rig_or_from_the_ends_of_the_arms(tmp_path: Path) -> None:
-    body = figure()
-    boxes = hand_boxes(None, body)
-    assert len(boxes) == 2 and boxes[0][0][0] < 0 < boxes[1][0][0]
-    for low, high in boxes:  # each the lowest part of an arm
-        assert low[1] == pytest.approx(0.85 - 0.04 - scan_sheet.PAD_M, abs=0.005)
-        assert high[1] - low[1] == pytest.approx(scan_sheet.HAND_M + 2 * scan_sheet.PAD_M, abs=0.01)
-    names = ["spine01", "wrist.L", "wrist.R"]
-    joint_of = np.where(body.points[:, 1] > 0.95, 0, np.where(body.points[:, 0] > 0.1, 1,
-                        np.where(body.points[:, 0] < -0.1, 2, 0))).astype(np.int64)  # fmt: skip
-    rigged_glb(tmp_path / "rig.glb", body, names, joint_of)
-    rigged = hand_boxes(read_rig(tmp_path / "rig.glb"), body)
-    assert len(rigged) == 2 and rigged[0][1][0] < 0 < rigged[1][0][0]
-    image = hands(body, rigged, NECK, (120, 80))
+def test_the_hands_are_the_rig_s_and_both_are_drawn() -> None:
+    boxes = rig_of(BODY).hands()
+    assert len(boxes) == 2 and boxes[0][1][0] < 0 < boxes[1][0][0]
+    for low, high in boxes:
+        assert low[1] == pytest.approx(0.81 - scan_sheet.PAD_M) and high[1] < 0.95 + 0.02
+    image = hands(BODY, boxes, NECK, (120, 80))
     assert (image[:, :60] != PAPER).any() and (image[:, 60:] != PAPER).any()
+    with pytest.raises(ValueError, match="hand"):
+        rig_of(BODY, ("spine01", "wrist.L", "spine02", "neck01")).hands()
 
 
 def test_every_letter_of_the_sheet_is_in_the_font() -> None:
@@ -209,23 +301,30 @@ def test_every_letter_of_the_sheet_is_in_the_font() -> None:
                for rows in scan_sheet.FONT.values())  # fmt: skip
 
 
-def test_command_line_writes_a_colour_png(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def write_rig(path: Path, body: Mesh) -> None:
+    rig = rig_of(body)
+    rigged_glb(path, body, rig.names, rig.strongest)
+
+
+def test_command_line_writes_a_colour_png(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damaged: Mesh
+) -> None:
     monkeypatch.setattr(scan_sheet, "BODY_HEIGHT", 200)  # a small sheet, to be quick
     monkeypatch.setattr(scan_sheet, "LOWER_HEIGHT", 100)
     body = figure()
     write_glb(tmp_path / "clean.glb", body)
-    write_glb(tmp_path / "damaged.glb", damage(body, 7, Settings(resample=False))[0])
+    write_glb(tmp_path / "damaged.glb", damaged)
     out = tmp_path / "sheets" / "sheet.png"
+    write_rig(tmp_path / "rig.glb", body)
     pair = ["--clean", str(tmp_path / "clean.glb"), "--damaged", str(tmp_path / "damaged.glb")]
-    assert scan_sheet.main([*pair, "--out", str(out)]) == 0
+    assert scan_sheet.main([*pair, "--body", str(tmp_path / "rig.glb"), "--out", str(out)]) == 0
     data = out.read_bytes()
     assert data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR"
     width, height = int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
-    expected = sheet(
+    expected = small_sheet(
         read_mesh(tmp_path / "clean.glb"),
         read_mesh(tmp_path / "damaged.glb"),
-        body_height=200,
-        lower_height=100,
+        read_rig(tmp_path / "rig.glb"),
     )
     assert (height, width) == expected.shape[:2]
     assert data[24:26] == b"\x08\x02"  # eight bits, RGB
@@ -249,7 +348,11 @@ def test_command_line_refuses_the_folder_of_real_scans(
 
 @pytest.mark.parametrize(
     ("body", "said"),
-    [("plain", "--body has no rig"), ("tall", "not as tall"), ("text", "cannot be drawn")],
+    [
+        ("plain", "--body has no rig"),
+        ("tall", "not --body in the same place"),
+        ("text", "cannot be drawn"),
+    ],
 )
 def test_a_body_that_cannot_place_the_neck_is_refused(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], body: str, said: str
@@ -258,8 +361,7 @@ def test_a_body_that_cannot_place_the_neck_is_refused(
     write_glb(tmp_path / "clean.glb", clean)
     write_glb(tmp_path / "plain.glb", clean)
     tall = Mesh(clean.points * 1.1, clean.triangles)
-    everywhere = np.zeros(len(tall.points), dtype=np.int64)
-    rigged_glb(tmp_path / "tall.glb", tall, ["neck01"], everywhere)
+    write_rig(tmp_path / "tall.glb", tall)
     (tmp_path / "text.glb").write_text("not a body")
     pair = ["--clean", str(tmp_path / "clean.glb"), "--damaged", str(tmp_path / "clean.glb")]
     out = tmp_path / "sheet.png"
@@ -281,8 +383,7 @@ ANNY_BODY = Path(__file__).resolve().parent.parent / "data" / "bodies" / "anny-a
 def test_an_anny_body_is_clean_until_damaged_and_its_holes_show_red() -> None:
     damaged, clean, _, _ = damage(read_mesh(ANNY_BODY), 7)
     rig = read_rig(ANNY_BODY)
-    neck = float(clean.points[:, 1].min()) + neck_height(rig, clean)
-    box = body_box(clean, neck)
+    box = body_box(clean, scan_sheet.check_no_face(clean, damaged, rig))
     low, high = box
     size = (int(np.ceil(400 * (high[0] - low[0]) / (high[1] - low[1]))), 400)
     for view in (FRONT, scan_sheet.BACK):
@@ -291,4 +392,4 @@ def test_an_anny_body_is_clean_until_damaged_and_its_holes_show_red() -> None:
     # The armpits show from the front and the soles from below.
     assert red(whole_body(damaged, box, FRONT, size)).sum() > 50
     assert red(from_below(damaged, box, (size[0], 200))).sum() > 200
-    assert len(hand_boxes(rig, clean)) == 2
+    assert len(rig.hands()) == 2
