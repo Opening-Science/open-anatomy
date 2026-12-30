@@ -35,9 +35,7 @@ inputs give the same file.
 
 from __future__ import annotations
 
-import json
 import math
-import struct
 import sys
 from pathlib import Path
 
@@ -51,6 +49,7 @@ from twinblend.blender_env import (  # noqa: E402
     bake_world,
     coords,
     empty_scene,
+    glb_asset,
     import_glb,
     option,
     require_blender,
@@ -144,14 +143,6 @@ def section(points: np.ndarray, height: float, slab: float) -> tuple[float, floa
         raise ValueError(f"{len(band)} points within {slab * 100:.1f} cm of {height:.3f} m")
     lo, hi = np.percentile(band[:, :2], 1, 0), np.percentile(band[:, :2], 99, 0)
     return float(hi[0] - lo[0]), float(hi[1] - lo[1]), (lo + hi) / 2
-
-
-def glb_asset(path: str) -> dict:
-    """The asset object of a GLB's JSON chunk (generator, copyright, extras)."""
-    with open(path, "rb") as f:
-        f.seek(12)
-        length, _ = struct.unpack("<II", f.read(8))
-        return json.loads(f.read(length)).get("asset", {})
 
 
 def credit_line(ct_path: str, body_path: str) -> str:

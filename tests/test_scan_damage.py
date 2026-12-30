@@ -696,6 +696,19 @@ def test_command_line_writes_meshes_labels_and_record(
     assert record["damaged"]["holes"] > 0 == record["clean"]["holes"]
 
 
+@pytest.mark.parametrize("credit", ["A synthetic figure, CC0-1.0", ""])
+def test_the_source_stays_credited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, credit: str
+) -> None:
+    write_glb(tmp_path / "body.glb", figure(), credit)
+    args = ("--in", str(tmp_path / "body.glb"), "--edge-mm", "30")
+    run_cli(monkeypatch, *args, "--out", str(tmp_path / "out"))
+    for kind in ("clean", "damaged"):
+        asset = chunks((tmp_path / f"out.{kind}.glb").read_bytes())[0]["asset"]
+        assert asset.get("copyright") == (credit or None)
+    assert json.loads((tmp_path / "out.json").read_text())["sourceCopyright"] == (credit or None)
+
+
 def test_command_line_switches_turn_artefacts_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

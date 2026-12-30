@@ -13,7 +13,8 @@ Inputs (after `--`):
   --self-check              runs on a damaged icosphere and checks the result
 Outputs: <stem>.lod0.glb (the cleaned mesh) and one GLB per LOD ratio, plus a JSON
 report of triangles, open edges, holes, non-manifold and inconsistently wound
-edges, and outward volume, before and after. Seeds are fixed, so runs repeat.
+edges, and outward volume, before and after. Each GLB keeps the input's asset
+copyright, so its source stays credited. Seeds are fixed, so runs repeat.
 
 Ported from twin-llm's scripts/blender/ (a4058fa8, Apache-2.0).
 """
@@ -21,6 +22,7 @@ Ported from twin-llm's scripts/blender/ (a4058fa8, Apache-2.0).
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -31,6 +33,7 @@ import numpy as np  # noqa: E402
 from mathutils.bvhtree import BVHTree  # noqa: E402
 from twinblend.blender_env import (  # noqa: E402
     coords,
+    credit_of,
     empty_scene,
     export_glb,
     import_glb,
@@ -206,6 +209,7 @@ def run_one(
     smooth: int,
     voxel: float | None,
     reference: BVHTree | None,
+    credit: str,
 ) -> dict:
     before = measure(obj)
     before_error = surface_error(obj, reference) if reference else None
@@ -213,14 +217,14 @@ def run_one(
     after = measure(obj)
     outputs = []
     base = Path(out_dir) / f"{name}.lod0.glb"
-    export_glb([obj], str(base))
+    export_glb([obj], str(base), credit)
     outputs.append(
         {"lod": 0, "ratio": 1.0, "file": base.name, "sha256": sha256(str(base)), **measure(obj)}
     )
     for i, ratio in enumerate(lods, start=1):
         copy = lod(obj, ratio)
         path = Path(out_dir) / f"{name}.lod{i}.glb"
-        export_glb([copy], str(path))
+        export_glb([copy], str(path), credit)
         outputs.append(
             {
                 "lod": i,
@@ -234,6 +238,7 @@ def run_one(
         "before": before,
         "after": after,
         "outputs": outputs,
+        "copyright": credit or None,
         "voxelM": voxel,
         "smoothIterations": smooth,
     }
@@ -282,10 +287,12 @@ def run(args: list[str]) -> None:
         report["damage"] = damage(
             obj, int(option(args, "--seed", "7") or 7), 0.002, holes=8, flips=6
         )
-    report.update(run_one(obj, out_dir, name, lods, smooth, voxel, reference))
+    report.update(run_one(obj, out_dir, name, lods, smooth, voxel, reference, credit_of(source)))
     report_path = option(args, "--report", str(Path(out_dir) / f"{name}.cleanup.json"))
     write_json(report_path, report)
     print(f"cleanup_mesh: wrote {out_dir} and {report_path}")
+    if not report["copyright"]:
+        print("cleanup_mesh: the input has no asset copyright, so the outputs credit no source")
 
 
 def self_check() -> int:
@@ -298,7 +305,7 @@ def self_check() -> int:
     damage(obj, 3, 0.001, holes=3, flips=2)
     damaged = measure(obj)
     out_dir = str(Path(bpy.app.tempdir or "/tmp") / "twin-cleanup-self-check")
-    result = run_one(obj, out_dir, "ico", [0.5, 0.25], 5, None, reference)
+    result = run_one(obj, out_dir, "ico", [0.5, 0.25], 5, None, reference, "")
     failures = []
     if damaged["holes"] != 3 or damaged["inconsistentEdges"] == 0:
         failures.append(f"damage not as made: {damaged}")
@@ -318,6 +325,17 @@ def self_check() -> int:
             "smoothing did not bring the surface closer: "
             f"{result['surfaceErrorBefore']} -> {result['surfaceErrorAfter']}"
         )
+    # Through run(), as a person would: every file keeps the input's credit, or has none.
+    for credit in ("A synthetic sphere, CC0-1.0", ""):
+        with tempfile.TemporaryDirectory() as folder:
+            source = str(Path(folder) / "ball.glb")
+            empty_scene()
+            bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=3, radius=0.1)
+            export_glb([bpy.context.active_object], source, credit)
+            run(["--in", source, "--out-dir", str(Path(folder) / "out")])
+            kept = [credit_of(str(p)) for p in sorted((Path(folder) / "out").glob("*.glb"))]
+        if kept != [credit] * 3:
+            failures.append(f"the outputs credit {kept}, not {credit!r} three times")
     for line in failures:
         print(f"SELF-CHECK FAIL {line}")
     print("cleanup_mesh self-check: " + ("ok" if not failures else f"{len(failures)} failed"))

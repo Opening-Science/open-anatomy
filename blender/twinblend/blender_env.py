@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import struct
 import sys
 from pathlib import Path
 
@@ -85,7 +86,23 @@ def triangles(obj: bpy.types.Object) -> int:
     return len(obj.data.loop_triangles)
 
 
-def export_glb(objects: list[bpy.types.Object], path: str, meshopt: bool = True) -> None:
+def glb_asset(path: str) -> dict:
+    """The asset object of a GLB's JSON chunk (generator, copyright, extras)."""
+    with open(path, "rb") as f:
+        f.seek(12)
+        length, _ = struct.unpack("<II", f.read(8))
+        return json.loads(f.read(length)).get("asset", {})
+
+
+def credit_of(path: str) -> str:
+    """The copyright a GLB carries, for what is made from it; empty if it has none."""
+    return glb_asset(path).get("copyright", "")
+
+
+def export_glb(
+    objects: list[bpy.types.Object], path: str, credit: str, meshopt: bool = True
+) -> None:
+    """Writes the objects as one GLB whose asset copyright is credit, if there is one."""
     bpy.ops.object.select_all(action="DESELECT")
     for obj in objects:
         obj.select_set(True)
@@ -108,6 +125,7 @@ def export_glb(objects: list[bpy.types.Object], path: str, meshopt: bool = True)
         export_skins=False,
         export_morph=False,
         export_meshopt_compression_enable=meshopt,
+        export_copyright=credit,
     )
 
 

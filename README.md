@@ -83,8 +83,9 @@ source.
 
   The GLBs that `mesh.py`, `imaging.py`, `assemble.py` and `fit_body.py` write
   name the dataset's creator, DOI and case in their asset copyright; the last
-  two also credit ANNY. `cleanup_mesh.py` does not carry the credit over, so
-  add it to what it writes.
+  two also credit ANNY. `cleanup_mesh.py`, `fit_atlas.py` and `scan_damage.py`
+  keep the copyright of the file they are given; if it has none, add the credit
+  yourself.
 
   Please also cite Wasserthal et al., *Radiology: Artificial Intelligence*
   2023 ([10.1148/ryai.230024](https://doi.org/10.1148/ryai.230024)).
