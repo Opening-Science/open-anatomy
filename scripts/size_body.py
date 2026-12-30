@@ -16,10 +16,12 @@ from the CT's, as the sum of squared relative errors. The search then goes on
 in steps of 0.05 around the best until no neighbour is better. A best size of 0
 or 1 is reported: the CT may be smaller or bigger than ANNY can be.
 
-It needs both arms down and all four joint heads whole: a head that the scan
-cuts is refused, because a sphere fitted to a part of it has its centre in the
-wrong place. The last line printed is the result as JSON. Nothing is written to
-sources.json; bake_anny.py --weight --height makes the chosen body.
+It needs both arms down and all four joint heads whole. A head that the scan
+cuts or leaves out is refused, because the sphere would then be fitted to a
+part of it or to the shaft. So are shoulders at very different heights, as with
+one arm raised; two raised arms are not recognised. The last line printed is
+the result as JSON. Nothing is written to sources.json; bake_anny.py --weight
+--height makes the chosen body.
 """
 
 # numpy's own stubs leave parts of many functions' types unknown.
@@ -54,6 +56,7 @@ LIMITS = (0.0, 1.0)  # ANNY's range
 STEP = 0.05  # between neighbours in the refinement
 HEAD_MM = 45.0  # of a bone's end used for its joint, as assemble.py's HEAD_DEPTH
 CUT = 1.1  # a voxel on the scan's edge this many radii from a joint's centre cuts its head
+LEVEL_MM = 60.0  # shoulder joints further apart in height than this are not both shoulders
 SLAB_MM = 10.0  # either side of the height where the trunk is measured
 MIN_BAND_POINTS = 20  # fewer points than this in the slab measure nothing
 # ANNY's joints that move an arm or a leg, as assemble.py's LIMB_GROUPS.
@@ -104,13 +107,17 @@ def surface(mask: BoolArray, affine: FloatArray) -> Surface:
 
 def joint(bone: Surface, head: BoolArray, name: str) -> FloatArray:
     """The centre of the sphere that fits the bone's head best."""
+    cut_off = ValueError(f"the scan cuts the head of {name}: its joint cannot be measured")
+    z = bone.points[:, 2]
+    if bone.edge[z >= z.max() - 1e-6].any():  # the bone goes on above the scan
+        raise cut_off
     points = bone.points[head]
     a = np.hstack([2 * points, np.ones((len(points), 1))])
     x = np.linalg.lstsq(a, (points**2).sum(1), rcond=None)[0]
     centre = x[:3]
     radius = float(np.sqrt(x[3] + centre @ centre))
     if (np.linalg.norm(bone.points[bone.edge] - centre, axis=1) <= CUT * radius).any():
-        raise ValueError(f"the scan cuts the head of {name}: its joint cannot be measured")
+        raise cut_off
     return centre
 
 
@@ -158,6 +165,8 @@ def measure_ct(seg: Path) -> Size:
         bone = read(name)
         z = bone.points[:, 2]
         shoulders.append(float(joint(bone, z >= z.max() - HEAD_MM, name)[2]))
+    if abs(shoulders[0] - shoulders[1]) > LEVEL_MM:
+        raise ValueError("the shoulders are not level: is an arm raised?")
     hip, shoulder = float(np.mean(hips)), float(np.mean(shoulders))
     if shoulder <= hip:
         raise ValueError("the shoulders are not above the hips")

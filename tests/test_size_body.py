@@ -103,6 +103,39 @@ def test_a_joint_head_cut_by_the_scan_is_refused(
         size_body.measure_ct(seg)
 
 
+@pytest.mark.parametrize("below", [0, 15, 30, 60, 100])  # mm from the head's centre to the top
+@pytest.mark.parametrize("bone", ["femur_left", "humerus_right"])
+def test_a_scan_that_ends_at_or_below_a_joint_head_is_refused(
+    seg: Path, monkeypatch: pytest.MonkeyPatch, bone: str, below: int
+) -> None:
+    masks = scan()
+    centre = SHOULDER if "humerus" in bone else HIP
+    kept = masks[bone][..., : int((centre - below) / VOXEL)]
+    # The rest of the scan is moved up, so that the bone alone ends at its top.
+    masks[bone] = np.concatenate([np.zeros((*SHAPE[:2], SHAPE[2] - kept.shape[2]), bool), kept], 2)
+    put(seg, masks, monkeypatch)
+    with pytest.raises(ValueError, match=f"cuts the head of {bone}"):
+        size_body.measure_ct(seg)
+
+
+@pytest.mark.parametrize("radius", [19.0, 24.0, 28.0])
+def test_whole_heads_of_any_size_are_measured_above_a_cut_shaft(radius: float) -> None:
+    for x in (90.0, 160.0):
+        bone = surface(ball(x, 300, radius) | shaft(x, 0, 300), AFFINE)
+        z = bone.points[:, 2]
+        centre = size_body.joint(bone, z >= z.max() - 45, "a bone")
+        # A small head's top 45 mm hold some of the shaft, which pulls its centre down.
+        np.testing.assert_allclose(centre, [x, 0, 300], atol=4)
+
+
+def test_one_raised_arm_is_refused(seg: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    masks = scan(shoulder=400.0)
+    masks["humerus_left"] = ball(-160, 400) | shaft(-160, 400, 640)
+    put(seg, masks, monkeypatch)
+    with pytest.raises(ValueError, match="shoulders are not level"):
+        size_body.measure_ct(seg)
+
+
 def test_missing_and_empty_masks_are_refused(seg: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     put(seg, {**scan(), "humerus_right": np.zeros(SHAPE, bool)}, monkeypatch)
     with pytest.raises(ValueError, match="humerus_right is not in the scan"):
