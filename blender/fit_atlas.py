@@ -7,7 +7,8 @@ Inputs (after `--`):
   --body <glb>                             a pinned rigged ANNY body (its bind pose and bones)
   --out <glb>                              the fitted atlas (meshopt; node names, extras and the
                                            atlas's asset copyright kept)
-  --report <json>                          joints before and after, segment stretch, notes
+  --report <json>                          joints before and after, segment stretch, notes,
+                                           and the copyright the output carries (null if none)
   [--render-dir <dir> --render-name <stem> --render-show bone,vessel,muscle,skin]
                                            front renders before and after (1440x1080 PNG):
                                            ANNY's joints green, the atlas's magenta
@@ -33,8 +34,10 @@ Ported from twin-llm's scripts/blender/ (a4058fa8, Apache-2.0).
 
 from __future__ import annotations
 
+import json
 import re
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -71,6 +74,7 @@ ANNY_JOINTS = {
     "elbow": "lowerarm01",
     "wrist": "wrist",
 }
+SYNTHETIC_CREDITS = {"credited": "A synthetic atlas, CC0-1.0", "uncredited": ""}
 TAU = 0.010  # softmin blend width, metres
 FAR = 0.15  # soft tissue further than this from every allowed bone keeps its main segment
 SHARE = (
@@ -649,9 +653,11 @@ def run(args: list[str]) -> None:
         style_for_render(atlas, kinds, body_mesh, scheme, show)
         render = (render_dir, option(args, "--render-name", Path(out).stem), atlas)
     result = fit(atlas, kinds, target, body_points, render, "--stretch" in args)
-    export_glb(atlas, out, credit_of(atlas_path))
+    credit = credit_of(atlas_path)
+    export_glb(atlas, out, credit)
     result.update(
         {
+            "copyright": credit or None,
             "atlas": Path(atlas_path).name,
             "atlasSha256": sha256(atlas_path),
             "body": Path(body_path).name,
@@ -665,9 +671,62 @@ def run(args: list[str]) -> None:
     )
     write_json(report_path, result)
     print(f"fit_atlas: wrote {out} and {report_path}")
+    if not credit:
+        print("fit_atlas: the atlas has no asset copyright, so the output credits no source")
+
+
+def write_synthetic_body(path: str, joints: dict[str, np.ndarray], height: float) -> None:
+    """A skinned box with ANNY's joint names, as the body file of the self-check."""
+    arm = bpy.data.objects.new("rig", bpy.data.armatures.new("rig"))
+    bpy.context.scene.collection.objects.link(arm)
+    bpy.context.view_layer.objects.active = arm
+    bpy.ops.object.mode_set(mode="EDIT")
+    for joint, head in joints.items():
+        name, side = joint.split(".")
+        bone = arm.data.edit_bones.new(f"{ANNY_JOINTS[name]}.{side}")
+        bone.head = Vector(head)
+        bone.tail = Vector(head) - Vector((0, 0, 0.05))
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, height / 2))
+    box = bpy.context.active_object
+    box.scale = (0.4, 0.2, height)
+    bake_world([box])
+    box.parent = arm
+    box.modifiers.new("rig", "ARMATURE").object = arm
+    for bone in arm.data.bones:
+        box.vertex_groups.new(name=bone.name).add(range(len(box.data.vertices)), 1.0, "REPLACE")
+    bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", export_animations=False)
+
+
+def credit_failures(folder: Path, target: dict[str, np.ndarray], height: float) -> list[str]:
+    """Runs the script as a person would: the output and report keep the atlas's credit, or none."""
+    failures = []
+    arms = {
+        f"{name}.{side}": np.array([x * s, 0.0, z])
+        for s, side in ((1, "L"), (-1, "R"))
+        for name, x, z in (("shoulder", 0.18, 1.4), ("elbow", 0.2, 1.1), ("wrist", 0.2, 0.85))
+    }
+    empty_scene()
+    body = str(folder / "body.glb")
+    write_synthetic_body(body, target | arms, height)
+    for stem, credit in SYNTHETIC_CREDITS.items():
+        out, report = str(folder / f"{stem}.fitted.glb"), folder / f"{stem}.json"
+        args = ["--atlas", str(folder / f"{stem}.glb"), "--body", body, "--out", out]
+        args += ["--scheme", "bodyparts3d", "--allow-share-alike", "--report", str(report)]
+        run(args)
+        if credit_of(out) != credit:
+            failures.append(f"the output credits {credit_of(out)!r}, not {credit!r}")
+        if json.loads(report.read_text(encoding="utf-8"))["copyright"] != (credit or None):
+            failures.append(f"the report does not say the credit is {credit!r}")
+    return failures
 
 
 def self_check() -> int:
+    with tempfile.TemporaryDirectory() as folder:
+        return check_in(Path(folder))
+
+
+def check_in(folder: Path) -> int:
     """A tiny synthetic atlas (bone rods, one muscle, one organ) fitted to a synthetic rig."""
     failures = geometry.self_check() + atlas_rig.self_check()
     empty_scene()
@@ -724,6 +783,8 @@ def self_check() -> int:
     atlas = [bones, muscle, organ]
     kinds = {o.name: classify(o, "bodyparts3d") for o in atlas}
     organ_before = coords(organ).copy()
+    for stem, credit in SYNTHETIC_CREDITS.items():
+        export_glb(atlas, str(folder / f"{stem}.glb"), credit)
     # The body: legs 4 cm wider at the ankle, knees 1 cm forward, 2 % taller.
     target = {}
     for s, side in ((1, "L"), (-1, "R")):
@@ -757,6 +818,7 @@ def self_check() -> int:
         "hra", []
     ):
         failures.append("a permitted scheme was refused")
+    failures += credit_failures(folder, target, float(body_points[1][2]))
     for line in failures:
         print(f"SELF-CHECK FAIL {line}")
     print("fit_atlas self-check: " + ("ok" if not failures else f"{len(failures)} failed"))
