@@ -119,6 +119,10 @@ uv run --script scripts/bake_anny.py female data/bodies/anny-adult-f.rigged.glb
 
 The bake is pinned by SHA-256 in [sources.json](sources.json);
 `python3 scripts/bake_check.py --bake` bakes both again and compares.
+`--weight` and `--height` bake a body of another size;
+[`scripts/size_body.py`](scripts/size_body.py) picks the two that match a
+segmented CT case best, by the rise from hips to shoulders and the trunk's
+width and depth. No body of another size is pinned yet.
 
 Each reference body puts one CT's organs and trunk skeleton inside an ANNY
 body and attaches every structure to ANNY's skeleton. The male uses case s0903,
