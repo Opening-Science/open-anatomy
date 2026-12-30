@@ -62,6 +62,48 @@ source.
   [`assets/cc-by-sa/`](assets/cc-by-sa/), under CC BY-SA. Share-alike material
   never mixes into the CC BY folder.
 
+## Credits
+
+[NOTICE](NOTICE) has every credit line in full. In short:
+
+- **TotalSegmentator dataset (CC BY 4.0): credit required.** Every mesh and
+  slice here, and the CT-derived layers of every reference body, are derived
+  from its CT scans; the skin and the body shape come from ANNY's CC0 shapes,
+  not from a scan. Attribution is the licence's condition, not a courtesy.
+  Cases s1086, s0903 and s0859 come from the small subset. Anything you
+  share that is built from them must carry a credit such as this one, ready
+  to paste:
+
+  > Contains material derived from the TotalSegmentator dataset v2.0.1 by
+  > Jakob Wasserthal (https://doi.org/10.5281/zenodo.10047292 and small subset
+  > https://doi.org/10.5281/zenodo.10047263), licensed under CC BY 4.0
+  > (https://creativecommons.org/licenses/by/4.0/). Changes: the CT scans were
+  > segmented, meshed, smoothed and, for the reference bodies, fitted into a
+  > synthetic ANNY body.
+
+  The GLBs that `mesh.py`, `imaging.py`, `assemble.py` and `fit_body.py` write
+  name the dataset's creator, DOI and case in their asset copyright; the last
+  two also credit ANNY. `cleanup_mesh.py` does not carry the credit over, so
+  add it to what it writes.
+
+  Please also cite Wasserthal et al., *Radiology: Artificial Intelligence*
+  2023 ([10.1148/ryai.230024](https://doi.org/10.1148/ryai.230024)).
+- **TotalSegmentator (Apache-2.0):** the segmentation code and the weights of
+  the Apache-2.0 tasks we run. It is installed from PyPI, not redistributed
+  here, and ships no NOTICE file of its own; NOTICE credits it, and if you
+  redistribute its code, keep its licence with it.
+- **ANNY (CC0 shapes, Apache-2.0 code):** CC0 asks for no credit; we credit
+  NAVER LABS Europe anyway (arXiv:2511.03589), as good practice. The bake uses
+  only the CC0 shapes, never ANNY's non-commercial SMPL/SMPL-X data.
+- **BodyParts3D and HRA:** nothing from them is used in this repository's
+  outputs, so no credit is needed. `blender/fit_atlas.py` can fit them; if
+  you use it, credit them, and put BodyParts3D results (CC BY-SA) under
+  `assets/cc-by-sa/`. It refuses BodyParts3D unless `--allow-share-alike` is
+  given.
+
+Non-commercial datasets and models, and scans of real people outside the
+TotalSegmentator dataset's open CTs, are never used.
+
 ## Build one case
 
 Needs Python 3.12 (the pinned numpy needs it), uv, Blender 5.2.x for the
@@ -102,6 +144,10 @@ uv run --script scripts/bake_anny.py female data/bodies/anny-adult-f.rigged.glb
 
 The bake is pinned by SHA-256 in [sources.json](sources.json);
 `python3 scripts/bake_check.py --bake` bakes both again and compares.
+`--weight` and `--height` bake a body of another size;
+[`scripts/size_body.py`](scripts/size_body.py) picks the two that match a
+segmented CT case best, by the rise from hips to shoulders and the trunk's
+width and depth. No body of another size is pinned yet.
 
 Each reference body puts one CT's organs and trunk skeleton inside an ANNY
 body and attaches every structure to ANNY's skeleton. The male uses case s0903,
@@ -124,6 +170,11 @@ ANNY. Other headless Blender 5.2.x scripts in [`blender/`](blender/) clean
 meshes up and fit an atlas to a body limb by limb; `scripts/blender.py` runs
 them all.
 
+[`blender/fit_body.py`](blender/fit_body.py) fits the other way round: the CT's
+organs and skeleton keep their true size, and ANNY is scaled, placed and posed
+until its hips, spine, shoulders and upper arms follow the CT's. No reference
+body is built this way yet.
+
 ## Imaging layer (prototype)
 
 `scripts/imaging.py` cuts axial, coronal and sagittal slices through a
@@ -142,4 +193,7 @@ See [docs/imaging-layer.md](docs/imaging-layer.md).
 .venv/bin/python scripts/imaging_check.py   # the imaging layer's orientation and head guard
 scripts/self-check.sh                     # every Blender self-check; skips without Blender
 python3 scripts/bake_check.py             # the bake's lock, and any baked body
+.venv/bin/python scripts/surface_check.py <glb>   # any GLB: holes and faults, not texture seams
+.venv/bin/python scripts/scan_damage.py --in <glb> --out <stem>   # a synthetic body as a scanner would give it: docs/scan-damage.md
+.venv/bin/python scripts/scan_sheet.py --clean <glb> --damaged <glb> --body <glb> --out <png>   # that pair as a picture, no face drawn
 ```

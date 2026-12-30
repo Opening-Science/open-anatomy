@@ -26,11 +26,17 @@ the air rim) and adds no dark fringe there, also for an odd image size, a
 diagonal edge, a one-voxel strip and gap, and a tinted structure at the edge;
 that alpha rises monotonically across a diagonal edge with no staircase; and
 that colour does not wrap round from one border of the image to the other.
+
+Checks that the GLB written for each reference body credits its CT's creator,
+DOI, licence and case in its asset.
 """
 
 from __future__ import annotations
 
+import json
+import struct
 import sys
+import tempfile
 from pathlib import Path
 
 import nibabel as nib
@@ -44,12 +50,15 @@ from imaging import (  # noqa: E402
     apply_head_guard,
     face_free_top,
     guard_margin,
+    png,
     quad_corners,
     shrink,
     slice_image,
     to_reference,
     upsample,
+    write_glb,
 )
+from mesh import SOURCES, credit  # noqa: E402
 from structures import HEAD_GUARD  # noqa: E402
 
 # Stored as (posterior, left, superior) at 0.9, 0.8 and 1.5 mm, so canonical()
@@ -294,6 +303,21 @@ def main() -> int:
           "a body at the top and right borders: no colour wraps to the bottom or left")  # fmt: skip
     check(bool((big[0, 40:, 3] == 255).all() and (big[:10, -1, 3] == 255).all()),
           "a body at the image's border is not faded there")  # fmt: skip
+
+    quad = np.array([[0, 1, 0], [1, 1, 0], [0, 0, 0], [1, 0, 0]], dtype=np.float32)
+    plane = {"plane": "axial", "png": png(corner), "corners": quad}
+    for name, reference in SOURCES["references"].items():
+        case = reference["case"]
+        source = SOURCES["sources"][SOURCES["cases"][case]["source"]]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "slices.glb"
+            write_glb(path, [plane], credit(case))
+            data = path.read_bytes()
+        asset = json.loads(data[20 : 20 + struct.unpack_from("<I", data, 12)[0]])["asset"]
+        parts = (source["creator"], source["doi"], source["licence"], case)
+        check(all(part in asset["copyright"] for part in parts)
+              and asset["extras"]["case"] == case,
+              f"{name}: the GLB credits its CT's creator, DOI, licence and case")  # fmt: skip
 
     print("imaging check passed" if not failures else f"imaging check failed: {len(failures)}")
     return 1 if failures else 0

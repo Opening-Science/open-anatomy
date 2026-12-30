@@ -16,8 +16,9 @@ writes, in data/imaging/<body>/:
   with an anti-aliased edge, for display only: the GLB's textures;
 - <body>.imaging.glb: three double-sided, unlit quads carrying those textures,
   each where its slice lies in the reference body (the trunk fit, not the
-  girdle step), so the GLB can be loaded together with <body>.reference.glb;
-- imaging.json: each slice's plane, voxel index, position and source.
+  girdle step), so the GLB can be loaded together with <body>.reference.glb. Its
+  asset.copyright and asset.extras credit the CT's source, as mesh.py's do;
+- imaging.json: each slice's plane, voxel index and position, and the credit.
 
 The slices are cut at kidney level (axial), through the kidneys (coronal) and
 on the spine's midline (sagittal), and cropped to the trunk, from 5 cm below
@@ -46,7 +47,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from mesh import RAS_TO_GLTF  # noqa: E402
+from mesh import RAS_TO_GLTF, credit  # noqa: E402
 from structures import HEAD_GUARD, REFERENCE  # noqa: E402
 
 WINDOWS = {"soft": (400, 40), "bone": (1800, 400)}
@@ -338,9 +339,14 @@ def quad_corners(affine, axis: int, index: int, lo, hi) -> np.ndarray:
     return corners @ affine[:3, :3].T + affine[:3, 3]
 
 
-def write_glb(path: Path, planes: list[dict]) -> None:
+def write_glb(path: Path, planes: list[dict], attribution: dict) -> None:
+    """Writes one textured quad per plane.
+
+    attribution (from mesh.credit()) goes into asset.copyright and asset.extras.
+    It has no default: the slices are CT data, and its licence asks for credit.
+    """
     gltf = {
-        "asset": {"version": "2.0", "generator": "open-anatomy imaging.py"},
+        "asset": {"version": "2.0", "generator": "open-anatomy imaging.py", **attribution},
         "extensionsUsed": ["KHR_materials_unlit"],
         "scene": 0,
         "scenes": [{"name": "imaging", "nodes": list(range(len(planes)))}],
@@ -515,10 +521,12 @@ def main() -> None:
             "cornersM": np.round(corners, 4).tolist(),
         })  # fmt: skip
     glb = out / f"{args.body}.imaging.glb"
-    write_glb(glb, planes)
+    attribution = credit(case)
+    write_glb(glb, planes, attribution)
     (out / "imaging.json").write_text(json.dumps({
         "body": args.body, "case": case, "window": args.window,
         "source": "TotalSegmentator dataset v2.0.1 (CC BY 4.0), see NOTICE",
+        "attribution": attribution["copyright"],
         "licence": SOURCE_LICENCE, "modality": "CT",
         "glb": glb.name, "glbSha256": hashlib.sha256(glb.read_bytes()).hexdigest(),
         "slices": record,

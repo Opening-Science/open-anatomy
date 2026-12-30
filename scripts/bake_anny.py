@@ -30,7 +30,10 @@ bodies (gender 0 or 1, age 2/3 "young", every other phenotype 0.5; 1.914 m and
 
 Ported from twin-llm (scripts/anatomy/bake-anny-rigged.py, a4058fa8, Apache-2.0).
 
-    uv run --script scripts/bake_anny.py <male|female> <out.glb>
+    uv run --script scripts/bake_anny.py <male|female> <out.glb> [--weight w] [--height h]
+
+--weight and --height (0 to 1, ANNY's own scale) make a body of another size;
+size_body.py picks them for a CT. Without them the bake is the pinned body.
 
 It refuses to run, or to write, if ANNY's non-commercial SMPL/SMPL-X bundle is
 in its cache: only the CC0 shapes are used.
@@ -50,6 +53,7 @@ machines. sources.json pins this script's output on Linux x86_64, which
 matches twin-llm's anatomy-rigged-v1 release byte for byte.
 """
 
+import argparse
 import json
 import math
 import pathlib
@@ -108,12 +112,12 @@ def pad4(data: bytes, fill: bytes = b"\x00") -> bytes:
     return data + fill * ((4 - len(data) % 4) % 4)
 
 
-def bake(sex: str) -> bytes:
+def bake(sex: str, size: dict[str, float] | None = None) -> bytes:
     torch.set_default_dtype(torch.float64)
     model = anny.Anny(rig="anny").to(torch.float64)
     labels = model.bone_labels
     parents = model.bone_parents
-    out = bind_pose(model, PHENOTYPES[sex])
+    out = bind_pose(model, {**PHENOTYPES[sex], **(size or {})})
 
     verts = out["vertices"][0]
     floor = float(verts[:, 2].min())
@@ -268,20 +272,31 @@ def noncommercial_data() -> pathlib.Path | None:
     return path if path.exists() else None
 
 
+def share(text: str) -> float:
+    value = float(text)
+    if not 0 <= value <= 1:
+        raise argparse.ArgumentTypeError(f"{text} is not between 0 and 1")
+    return value
+
+
 def main() -> int:
-    if len(sys.argv) != 3 or sys.argv[1] not in PHENOTYPES:
-        sys.stderr.write("Usage: bake_anny.py <male|female> <out.glb>\n")
-        return 2
+    parser = argparse.ArgumentParser(description="Bakes a rigged ANNY demo body.")
+    parser.add_argument("sex", choices=PHENOTYPES)
+    parser.add_argument("out")
+    parser.add_argument("--weight", type=share, help="0 to 1; ANNY's middle, 0.5, if left out")
+    parser.add_argument("--height", type=share, help="0 to 1; ANNY's middle, 0.5, if left out")
+    args = parser.parse_args()
+    size = {k: v for k in ("weight", "height") if (v := getattr(args, k)) is not None}
     # The bake needs only ANNY's CC0 shapes. The non-commercial bundle maps ANNY
     # to SMPL and SMPL-X, which this project never uses: refuse if it is present.
     if noncommercial_data():
         sys.stderr.write(f"ANNY's non-commercial SMPL data is at {noncommercial_data()}.\n")
         return 1
-    body = bake(sys.argv[1])
+    body = bake(args.sex, size)
     if noncommercial_data():
         sys.stderr.write("The bake downloaded ANNY's non-commercial SMPL data; not writing.\n")
         return 1
-    with open(sys.argv[2], "wb") as handle:
+    with open(args.out, "wb") as handle:
         handle.write(body)
     return 0
 
