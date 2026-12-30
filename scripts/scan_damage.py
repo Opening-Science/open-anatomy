@@ -17,6 +17,8 @@ writes four files:
   <stem>.json         exactly what was done: every parameter, where it comes
                       from, the seed and the counts
 
+Both GLBs keep the input's asset copyright, so its source stays credited.
+
 The scanner is modelled from its published specification only (SCANNERS
 below): pillars around the body, each with a head that travels from top to
 bottom and carries a laser that throws a horizontal line and a camera above
@@ -906,9 +908,14 @@ def read_mesh(path: Path) -> Mesh:
     ))  # fmt: skip
 
 
-def write_glb(path: Path, mesh: Mesh) -> None:
+def credit_of(path: Path) -> str:
+    """The asset copyright of a glTF binary; empty if it has none."""
+    return str(chunks(path.read_bytes())[0].get("asset", {}).get("copyright", ""))
+
+
+def write_glb(path: Path, mesh: Mesh, credit: str = "") -> None:
     """A plain glTF binary: one mesh with POSITION, NORMAL, COLOR_0 if the mesh
-    has colours, and 32-bit indices."""
+    has colours, and 32-bit indices. Its asset copyright is credit, if there is one."""
     arrays = [
         ("POSITION", mesh.points.astype("<f4"), "VEC3", 5126),
         ("NORMAL", vertex_normals(mesh.points, mesh.triangles).astype("<f4"), "VEC3", 5126),
@@ -932,8 +939,11 @@ def write_glb(path: Path, mesh: Mesh) -> None:
     names = [a[0] for a in arrays]
     primitive = {"attributes": {n: i for i, n in enumerate(names) if n != "indices"},
                  "indices": names.index("indices"), "mode": 4}  # fmt: skip
+    asset = {"version": "2.0", "generator": "open-anatomy scan_damage.py"}
+    if credit:
+        asset["copyright"] = credit
     gltf = {
-        "asset": {"version": "2.0", "generator": "open-anatomy scan_damage.py"},
+        "asset": asset,
         "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": path.stem}],
         "meshes": [{"name": path.stem, "primitives": [primitive]}],
         "buffers": [{"byteLength": len(blob)}], "bufferViews": views, "accessors": accessors,
@@ -973,7 +983,7 @@ def main() -> None:
                  "and the damage model is only ever run on synthetic bodies")  # fmt: skip
     settings = Settings(**{f.name: getattr(args, f.name) for f in fields(Settings)})
     try:
-        body = read_mesh(args.source)
+        body, credit = read_mesh(args.source), credit_of(args.source)
     except (OSError, ValueError, KeyError, IndexError, TypeError) as error:
         sys.exit(f"{args.source.name}: cannot be read: {error}")
     try:
@@ -985,7 +995,7 @@ def main() -> None:
     outputs: Record = {}
     for kind, mesh in (("clean", clean), ("damaged", damaged)):
         path = args.out.with_name(f"{stem}.{kind}.glb")
-        write_glb(path, mesh)
+        write_glb(path, mesh, credit)
         outputs[kind] = {"file": path.name, "sha256": sha256(path)}
     path = args.out.with_name(f"{stem}.labels.npz")
     np.savez_compressed(path, allow_pickle=False, **labels)
@@ -993,6 +1003,7 @@ def main() -> None:
     written: Record = {
         "source": args.source.name,
         "sourceSha256": sha256(args.source),
+        "sourceCopyright": credit or None,
         **record,
         "outputs": outputs,
     }

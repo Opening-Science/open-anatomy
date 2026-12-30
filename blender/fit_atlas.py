@@ -5,7 +5,8 @@ Inputs (after `--`):
   --atlas <glb> --scheme bodyparts3d|hra   an atlas GLB; bodyparts3d also needs
                                            --allow-share-alike (its licence may be CC BY-SA)
   --body <glb>                             a pinned rigged ANNY body (its bind pose and bones)
-  --out <glb>                              the fitted atlas (meshopt, node names and extras kept)
+  --out <glb>                              the fitted atlas (meshopt; node names, extras and the
+                                           atlas's asset copyright kept)
   --report <json>                          joints before and after, segment stretch, notes
   [--render-dir <dir> --render-name <stem> --render-show bone,vessel,muscle,skin]
                                            front renders before and after (1440x1080 PNG):
@@ -48,6 +49,7 @@ from twinblend import atlas_rig, geometry  # noqa: E402
 from twinblend.blender_env import (  # noqa: E402
     bake_world,
     coords,
+    credit_of,
     empty_scene,
     export_glb,
     import_glb,
@@ -647,7 +649,7 @@ def run(args: list[str]) -> None:
         style_for_render(atlas, kinds, body_mesh, scheme, show)
         render = (render_dir, option(args, "--render-name", Path(out).stem), atlas)
     result = fit(atlas, kinds, target, body_points, render, "--stretch" in args)
-    export_glb(atlas, out)
+    export_glb(atlas, out, credit_of(atlas_path))
     result.update(
         {
             "atlas": Path(atlas_path).name,
