@@ -50,6 +50,17 @@ is in the damaged one and if not why (not seen, finger cut, finger joined,
 stray fragment, outside the range), which clean vertex and face each damaged
 one is, which sensor it was taken from, and how far it was moved.
 
+**To look at a pair**, `scripts/scan_sheet.py` draws a contact sheet: the whole
+body, clean and damaged, front and back; both from under the floor; and both
+hands close up. The outside of the body is grey, and red is its inside seen
+through a hole; behind a hand, a sliver of the thigh can show. Nothing above the
+base of the neck is drawn, so no face is, a synthetic one included. The neck
+comes from the rig of `--body`, and what is drawn is checked against that body:
+files that do not hold it, in the same place, are refused.
+
+    python scripts/scan_sheet.py --clean <stem>.clean.glb --damaged <stem>.damaged.glb \
+        --body <the body it was made from>.glb --out <stem>.sheet.png
+
 **Not modelled**: the body swaying during the scan, gaps from dark or shiny
 surfaces, noise that grows as the surface turns away, clothing and hair, the
 scanner software's own hole filling and smoothing, and textures (only vertex
