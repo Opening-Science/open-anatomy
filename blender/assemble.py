@@ -246,6 +246,75 @@ def setup_render() -> None:
             break
 
 
+def import_parts(
+    body_path: str, ct_path: str, outline_path: str
+) -> tuple[bpy.types.Object, bpy.types.Object, list, bpy.types.Object]:
+    """The armature, the skin, the CT's structures named by term, and the CT's outline."""
+    body = import_glb(body_path)
+    armature = next(o for o in body if o.type == "ARMATURE")
+    # Not just the first mesh: the importer adds an icosphere to draw the bones with.
+    skin = next(o for o in body if any(m.type == "ARMATURE" for m in o.modifiers))
+    skin.name = "skin"
+    ct = [o for o in import_glb(ct_path) if o.type == "MESH"]
+    bake_world(ct)
+    for o in ct:
+        o.name = o.get("term", o.name).replace(":", "_")
+    outline = next(o for o in import_glb(outline_path) if o.type == "MESH")
+    bake_world([outline])
+    return armature, skin, ct, outline
+
+
+def attach(ct: list, armature: bpy.types.Object) -> dict[str, str]:
+    """Attaches each node rigidly to one ANNY bone, keeping where it is; gives the bones."""
+    followed = {}
+    for o in ct:
+        bone = follow_bone(o.name, coords(o).mean(0), armature)
+        world = o.matrix_world.copy()
+        o.parent = armature
+        o.parent_type = "BONE"
+        o.parent_bone = bone
+        o.matrix_world = world
+        followed[o.name] = bone
+    return followed
+
+
+def export_body(objects: list, out: str, credit: str) -> None:
+    """Writes the objects as one GLB whose asset copyright is credit."""
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in objects:
+        o.select_set(True)
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.export_scene.gltf(
+        filepath=out,
+        export_format="GLB",
+        use_selection=True,
+        export_extras=True,
+        export_yup=True,
+        export_normals=True,
+        export_materials="EXPORT",
+        export_skins=True,
+        export_animations=False,
+        export_morph=False,
+        export_copyright=credit,
+    )
+
+
+def render_views(folder: str, stem: str, skin: bpy.types.Object, ct: list) -> None:
+    """Front, three-quarter and trunk pictures, the skin see-through."""
+    setup_render()
+    see_through(skin.data.materials[0])
+    corners = [o.matrix_world @ Vector(b) for o in [skin, *ct] for b in o.bound_box]
+    lo = Vector(min(p[i] for p in corners) for i in range(3))
+    hi = Vector(max(p[i] for p in corners) for i in range(3))
+    render(Path(folder) / f"{stem}.front.png", lo, hi, 0)
+    render(Path(folder) / f"{stem}.three-quarter.png", lo, hi, 35)
+    trunk = [o.matrix_world @ Vector(b) for o in ct for b in o.bound_box]
+    tlo = Vector(min(p[i] for p in trunk) for i in range(3)) - Vector((0.08, 0.08, 0.06))
+    thi = Vector(max(p[i] for p in trunk) for i in range(3)) + Vector((0.08, 0.08, 0.06))
+    render(Path(folder) / f"{stem}.trunk.png", tlo, thi, 35)
+    print(f"rendered {folder}/{stem}.*.png")
+
+
 def main() -> None:
     require_blender()
     args = script_args()
@@ -259,18 +328,8 @@ def main() -> None:
     credit = credit_line(ct_path, body_path)
     case = glb_asset(ct_path).get("extras", {}).get("case", Path(ct_path).name)
     empty_scene()
-    body = import_glb(body_path)
-    armature = next(o for o in body if o.type == "ARMATURE")
-    skin = next(o for o in body if o.type == "MESH")
-    skin.name = "skin"
-    ct = [o for o in import_glb(ct_path) if o.type == "MESH"]
-    bake_world(ct)
-    outline = next(o for o in import_glb(outline_path) if o.type == "MESH")
-    bake_world([outline])
+    armature, skin, ct, outline = import_parts(body_path, ct_path, outline_path)
     names = {o.name: o for o in ct}
-    for o in ct:
-        o.name = o.get("term", o.name).replace(":", "_")
-        names[o.name] = o
 
     # Landmarks: CT bone ends against ANNY's joints, in Blender's frame (+Z up).
     ct_marks, anny_marks = {}, {}
@@ -326,43 +385,16 @@ def main() -> None:
         sys.exit(1)
     residuals = {k: float(np.linalg.norm(c[k] * scale + shift - a[k])) for k in c}
 
-    # Attach each node rigidly to one ANNY bone, keeping where it is.
-    followed = {}
-    for o in ct:
-        bone = follow_bone(o.name, coords(o).mean(0), armature)
-        world = o.matrix_world.copy()
-        o.parent = armature
-        o.parent_type = "BONE"
-        o.parent_bone = bone
-        o.matrix_world = world
-        followed[o.name] = bone
-
+    followed = attach(ct, armature)
     inside = {o.name: round(inside_share(coords(o)[::4], tree), 3) for o in ct}
 
     bpy.data.objects.remove(outline)  # measured only; never exported or rendered
-    mat = skin_material()
     skin.data.materials.clear()
-    skin.data.materials.append(mat)
+    skin.data.materials.append(skin_material())
     for o in ct:
         o.data.shade_smooth()
 
-    bpy.ops.object.select_all(action="DESELECT")
-    for o in [armature, skin, *ct]:
-        o.select_set(True)
-    Path(out).parent.mkdir(parents=True, exist_ok=True)
-    bpy.ops.export_scene.gltf(
-        filepath=out,
-        export_format="GLB",
-        use_selection=True,
-        export_extras=True,
-        export_yup=True,
-        export_normals=True,
-        export_materials="EXPORT",
-        export_skins=True,
-        export_animations=False,
-        export_morph=False,
-        export_copyright=credit,
-    )
+    export_body([armature, skin, *ct], out, credit)
 
     report = {
         "body": Path(body_path).name,
@@ -394,20 +426,7 @@ def main() -> None:
 
     render_dir = option(args, "--render-dir")
     if render_dir:
-        stem = option(args, "--render-name", Path(out).stem)
-        setup_render()
-        see_through(mat)
-        everything = [skin, *ct]
-        corners = [o.matrix_world @ Vector(b) for o in everything for b in o.bound_box]
-        lo = Vector(min(p[i] for p in corners) for i in range(3))
-        hi = Vector(max(p[i] for p in corners) for i in range(3))
-        render(Path(render_dir) / f"{stem}.front.png", lo, hi, 0)
-        render(Path(render_dir) / f"{stem}.three-quarter.png", lo, hi, 35)
-        trunk = [Vector(p) for o in ct for p in (o.matrix_world @ Vector(b) for b in o.bound_box)]
-        tlo = Vector(min(p[i] for p in trunk) for i in range(3)) - Vector((0.08, 0.08, 0.06))
-        thi = Vector(max(p[i] for p in trunk) for i in range(3)) + Vector((0.08, 0.08, 0.06))
-        render(Path(render_dir) / f"{stem}.trunk.png", tlo, thi, 35)
-        print(f"rendered {render_dir}/{stem}.*.png")
+        render_views(render_dir, option(args, "--render-name", Path(out).stem), skin, ct)
 
 
 if __name__ == "__main__":
