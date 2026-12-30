@@ -91,8 +91,10 @@ source.
   > segmented, meshed, smoothed and, for the reference bodies, fitted into a
   > synthetic ANNY body.
 
-  Every GLB built here carries this attribution in its asset copyright
-  (creator, DOI and case), and a reference body's also credits ANNY.
+  The GLBs that `mesh.py`, `imaging.py`, `assemble.py` and `fit_body.py` write
+  name the dataset's creator, DOI and case in their asset copyright; the last
+  two also credit ANNY. `cleanup_mesh.py` does not carry the credit over, so
+  add it to what it writes.
 
   Please also cite Wasserthal et al., *Radiology: Artificial Intelligence*
   2023 ([10.1148/ryai.230024](https://doi.org/10.1148/ryai.230024)).
