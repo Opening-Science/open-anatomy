@@ -3,7 +3,7 @@ name = "open-anatomy"
 version = "0.0.0"
 description = "Open, imaging-based human anatomy models built from scripts"
 license = "Apache-2.0"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 
 [project.optional-dependencies]
 # mesh.py, mesh_check.py, scan_damage.py, scan_sheet.py, shape_change.py and size_body.py
@@ -19,7 +19,7 @@ test = ["pytest==9.2.0", "scipy-stubs==1.18.1.1"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 # Modules in scripts/ count as first-party imports in tests.
 src = [".", "scripts"]
 
@@ -65,7 +65,7 @@ strict = [
   "tests/test_surface_check.py",
 ]
 extraPaths = ["scripts"]
-pythonVersion = "3.11"
+pythonVersion = "3.12"
 typeCheckingMode = "standard"
 venvPath = "."
 venv = ".venv"
