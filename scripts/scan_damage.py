@@ -35,7 +35,8 @@ same head sees it. From that follow, each with its own switch:
 
 Parameters the specification gives no figure for are assumptions, named as
 such in PARAMETERS and in the JSON. One seed gives one result. Nothing here
-was taken from a real scan, and a path under data/vitronic/ is refused.
+was taken from a real scan, and a path in a folder where real people's scans are
+kept (REAL_SCANS in blender.py) is refused.
 """
 
 # numpy's own stubs leave parts of many functions' types unknown.
@@ -979,7 +980,7 @@ def main() -> None:
                                 help=f"{basis}: {note} (default %(default)s)")  # fmt: skip
     args = parser.parse_args()
     if refused := personal_paths([str(args.source), str(args.out)]):
-        sys.exit(f"{', '.join(refused)}: refused: data/vitronic/ holds real people's scans, "
+        sys.exit(f"{', '.join(refused)}: refused: real people's scans are kept there, "
                  "and the damage model is only ever run on synthetic bodies")  # fmt: skip
     settings = Settings(**{f.name: getattr(args, f.name) for f in fields(Settings)})
     try:

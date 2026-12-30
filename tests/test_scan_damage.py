@@ -730,7 +730,7 @@ def test_command_line_refuses_the_folder_of_real_scans(
     real = tmp_path / "data" / "vitronic" / "someone"
     paths = {"--in": str(tmp_path / "body.glb"), "--out": str(tmp_path / "out" / "body")}
     paths[which] = str(real)
-    with pytest.raises(SystemExit, match="refused: data/vitronic/ holds real people's scans"):
+    with pytest.raises(SystemExit, match="refused: real people's scans are kept there"):
         run_cli(monkeypatch, "--in", paths["--in"], "--out", paths["--out"])
     assert not (tmp_path / "out").exists() and not real.exists()
 

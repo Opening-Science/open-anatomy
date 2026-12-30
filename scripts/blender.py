@@ -14,8 +14,9 @@ Blender comes from BLENDER_BIN, else `blender` on PATH, and must be 5.2.x LTS.
 Without one, self-check says so and exits 0, so CI (which has none) skips;
 the other tasks fail. self-check
 runs this repository's glTF round trip, both ported scripts and fit_body.py on
-synthetic meshes. Any argument that points under a data/vitronic/ folder is refused,
-input or output, in capital or small letters, given as `--flag path` or
+synthetic meshes. Any argument that points into a folder where real people's
+scans are kept (REAL_SCANS below) is refused, input or output, in capital or
+small letters, given as `--flag path` or
 `--flag=path`: the scripts are only ever run on synthetic bodies, open atlases
 and open CT data, never on a scan of a person. self-check tests that guard
 first, with or without Blender.
@@ -42,8 +43,12 @@ SCRIPTS = {
     "fit-body": "fit_body.py",
     "assemble": "assemble.py",
 }
+# Where real people's scans are kept, in this checkout or anywhere else. A real scan
+# in another folder is not recognised.
+REAL_SCANS = ("data/vitronic", "data/real", "Application Support/TwinLLM")
 # Any case: on a Mac or on Windows, data/Vitronic opens the same folder.
-PERSONAL = re.compile(r"(^|[\\/])data[\\/]vitronic([\\/]|$)", re.IGNORECASE)
+FOLDERS = "|".join(folder.replace("/", r"[\\/]") for folder in REAL_SCANS)
+PERSONAL = re.compile(rf"(^|[\\/])({FOLDERS})([\\/]|$)", re.IGNORECASE)
 
 
 def find_blender() -> str | None:
@@ -70,7 +75,7 @@ def run(blender: str, script: Path, args: list[str]) -> int:
 
 
 def personal_paths(args: list[str]) -> list[str]:
-    """Every argument that points under data/vitronic/, whichever flag it belongs to.
+    """Every argument that points into a folder of REAL_SCANS, whichever flag it belongs to.
 
     Each argument is checked, and the value of each `--flag=value`, so a new
     input or output flag needs no entry here. A relative path is checked both
@@ -96,11 +101,17 @@ def guard_check() -> list[str]:
         ["--report", str(ROOT / "data" / "vitronic" / "fit.json")],
         ["--in", "data/Vitronic/scan.glb"],
         ["--in=DATA/VITRONIC/scan.glb"],
+        ["--in", "data/real/work/scan.glb"],
+        ["--out=/home/someone/data/Real/out.glb"],
+        ["--in", r"C:\someone\data\real\scan.glb"],
+        ["--in", "/Users/someone/Library/Application Support/TwinLLM/scans/scan.glb"],
     ]
     allowed = [
         ["--in", "data/work/s1086/s1086.organs.glb", "--out-dir", "data/work/clean"],
         ["--atlas=data/atlas/hra.glb", "--scheme", "hra", "--max-shift", "0.5"],
         ["--out", "data/vitronic-like/x.glb"],
+        ["--in", "data/realistic/x.glb", "--out", "data/work/real/x.glb"],
+        ["--in", "/Users/someone/Library/Application Support/TwinLLM-synthetic/x.glb"],
     ]
     failures = [f"not refused: {a}" for a in refused if not personal_paths(a)]
     return failures + [f"refused: {a}" for a in allowed if personal_paths(a)]

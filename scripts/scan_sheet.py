@@ -17,8 +17,9 @@ within NEAR_M of the clean body's drawn vertices. Anything else is refused, so
 all three files must hold one body in one place, as scan_damage.py writes them.
 
 Points are spread over the surface and the nearest one on each pixel is kept.
-For synthetic bodies only: a path under data/vitronic/, where real people's
-scans are kept, is refused, but a real scan elsewhere is not recognised.
+For synthetic bodies only: a path in a folder where real people's scans are kept
+(REAL_SCANS in blender.py) is refused, but a real scan elsewhere is not
+recognised.
 """
 
 # numpy's own stubs leave parts of many functions' types unknown.
