@@ -197,4 +197,5 @@ python3 scripts/bake_check.py             # the bake's lock, and any baked body
 .venv/bin/python scripts/surface_check.py <glb>   # any GLB: holes and faults, not texture seams
 .venv/bin/python scripts/scan_damage.py --in <glb> --out <stem>   # a synthetic body as a scanner would give it: docs/scan-damage.md
 .venv/bin/python scripts/scan_sheet.py --clean <glb> --damaged <glb> --body <glb> --out <png>   # that pair as a picture, no face drawn
+.venv/bin/python scripts/body_measures.py <glb> [<glb> ...]   # stature and hip breadth, and how far repeat scans differ
 ```
