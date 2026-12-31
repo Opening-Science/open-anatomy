@@ -46,6 +46,11 @@ COMMANDS = {
     "scripts/scan_sheet.py": ["--clean x --damaged {real}/x.glb --body x --out x.png"],
     "scripts/shape_change.py": ["--before {real}/x.glb --after x.glb"],
     "scripts/size_body.py": ["--case ../../{real}/x --sex male"],
+    "scripts/smooth_organs.py": [
+        "--case ../../{real}/x",
+        "--case x --seg-dir {real}/x",
+        "--case x --out {real}/x.glb",
+    ],
     "scripts/surface_check.py": ["x.glb {real}/x.glb"],
     "scripts/render.py": ["-- --in {real}/x.glb --out x.png", "-- --in x.glb --out {real}/x.png"],
     "blender/assemble.py": ["-- --body x.glb --ct {real}/x.glb"],

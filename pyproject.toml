@@ -6,8 +6,8 @@ license = "Apache-2.0"
 requires-python = ">=3.12"
 
 [project.optional-dependencies]
-# body_measures.py, mesh.py, mesh_check.py, scan_damage.py, scan_sheet.py, shape_change.py
-# and size_body.py
+# body_measures.py, mesh.py, mesh_check.py, scan_damage.py, scan_sheet.py, shape_change.py,
+# size_body.py and smooth_organs.py
 mesh = ["nibabel==5.4.2", "numpy==2.5.4", "scipy==1.18.1", "vtk==9.7.2"]
 # fetch.py, segment.py and mesh.py
 pipeline = ["open-anatomy[mesh]", "TotalSegmentator==2.18.0"]
@@ -52,6 +52,7 @@ strict = [
   "scripts/scan_sheet.py",
   "scripts/shape_change.py",
   "scripts/size_body.py",
+  "scripts/smooth_organs.py",
   "scripts/surface_check.py",
   "tests/conftest.py",
   "tests/test_body_measures.py",
@@ -65,6 +66,7 @@ strict = [
   "tests/test_scan_sheet.py",
   "tests/test_shape_change.py",
   "tests/test_size_body.py",
+  "tests/test_smooth_organs.py",
   "tests/test_structures.py",
   "tests/test_surface_check.py",
 ]
