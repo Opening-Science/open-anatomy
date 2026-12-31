@@ -47,6 +47,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from blender import refuse_real_scans  # noqa: E402
 from mesh import RAS_TO_GLTF, credit  # noqa: E402
 from structures import HEAD_GUARD, REFERENCE  # noqa: E402
 
@@ -432,6 +433,8 @@ def main() -> None:
     sources = json.loads((ROOT / "sources.json").read_text())
     case = sources["references"][args.body]["case"]
     work = ROOT / "data" / "work" / case
+    out = ROOT / "data" / "imaging" / args.body
+    refuse_real_scans(ROOT / "data" / "cases" / case / "ct.nii.gz", work / "seg", out)
     manifest = json.loads((work / f"{case}.reference.manifest.json").read_text())
     report = json.loads((ROOT / "data" / "reference" / f"{args.body}.report.json").read_text())
     centre = np.array(manifest["centre_offset_m"])
@@ -492,7 +495,6 @@ def main() -> None:
         "coronal": (1, int(round(kidneys[1])) - int(offset[1])),
         "sagittal": (0, int(round(spine[0])) - int(offset[0])),
     }
-    out = ROOT / "data" / "imaging" / args.body
     out.mkdir(parents=True, exist_ok=True)
     planes, record = [], []
     zero, top = np.zeros(3, dtype=int), np.array(ct.shape) - 1

@@ -59,6 +59,7 @@ strict = [
   "tests/test_data_guard.py",
   "tests/test_fetch.py",
   "tests/test_licence_check.py",
+  "tests/test_real_scans.py",
   "tests/test_repo_config.py",
   "tests/test_scan_damage.py",
   "tests/test_scan_sheet.py",

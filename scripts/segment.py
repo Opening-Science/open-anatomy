@@ -34,6 +34,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from blender import refuse_real_scans  # noqa: E402
 from structures import ALLOWED_TASKS, HEAD_GUARD, SETS  # noqa: E402
 
 TASK = "total"
@@ -78,14 +79,17 @@ def main() -> None:
                 + ", ".join(sorted(ALLOWED_TASKS))
             )
 
+    case_dir = ROOT / "data" / "cases" / args.case
+    out = ROOT / "data" / "work" / args.case / "seg"
+    masks = [f"{s.label}.nii.gz" for s in structures]
+    refuse_real_scans(case_dir / "ct.nii.gz", out, *(case_dir / "segmentations" / m for m in masks))
+
     # TotalSegmentator is in the pipeline extra only, which the type check does not install.
     from totalsegmentator.python_api import (  # pyright: ignore[reportMissingImports]
         totalsegmentator,
     )
 
     stop_usage_statistics()
-    case_dir = ROOT / "data" / "cases" / args.case
-    out = ROOT / "data" / "work" / args.case / "seg"
     out.mkdir(parents=True, exist_ok=True)
     totalsegmentator(
         case_dir / "ct.nii.gz",

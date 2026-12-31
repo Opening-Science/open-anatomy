@@ -18,6 +18,10 @@ from pathlib import Path
 import bpy
 import numpy as np
 
+sys.path.append(str(Path(__file__).resolve().parents[2] / "scripts"))
+
+from blender import refuse_real_scans  # noqa: E402
+
 REQUIRED_SERIES = (5, 2)
 
 
@@ -34,8 +38,10 @@ def require_blender() -> None:
 
 
 def script_args() -> list[str]:
-    """The arguments after Blender's `--`."""
-    return sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+    """The arguments after Blender's `--`; exits when one leads to real people's scans."""
+    args = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+    refuse_real_scans(*args)
+    return args
 
 
 def option(args: list[str], name: str, default: str | None = None) -> str | None:
