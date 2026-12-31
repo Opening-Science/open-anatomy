@@ -73,5 +73,8 @@ def test_fit_body_refuses_real_scans_before_blender_runs(
     monkeypatch.setattr(blender, "version", version)
     monkeypatch.setattr(blender, "run", never)
     monkeypatch.setattr(sys, "argv", ["blender.py", "fit-body", option, "data/Vitronic/x.glb"])
-    assert blender.main() == 2
-    assert "Refusing personal data" in capsys.readouterr().err
+    with pytest.raises(SystemExit, match="^2$"):
+        blender.main()
+    shown = capsys.readouterr().err
+    assert "Refused: real people's scans" in shown
+    assert "Vitronic" not in shown

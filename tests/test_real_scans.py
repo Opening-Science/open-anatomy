@@ -41,6 +41,12 @@ COMMANDS = {
     ],
     "scripts/fetch.py": ["--case ../../{real}/x"],
     "scripts/bake_anny.py": ["male {real}/x.glb"],
+    "scripts/body_measures.py": ["{real}/x.glb", "x.glb --out {real}/x.json"],
+    "scripts/scan_damage.py": ["--in {real}/x.glb --out x", "--in x.glb --out {real}/x"],
+    "scripts/scan_sheet.py": ["--clean x --damaged {real}/x.glb --body x --out x.png"],
+    "scripts/shape_change.py": ["--before {real}/x.glb --after x.glb"],
+    "scripts/size_body.py": ["--case ../../{real}/x --sex male"],
+    "scripts/surface_check.py": ["x.glb {real}/x.glb"],
     "scripts/render.py": ["-- --in {real}/x.glb --out x.png", "-- --in x.glb --out {real}/x.png"],
     "blender/assemble.py": ["-- --body x.glb --ct {real}/x.glb"],
     "blender/cleanup_mesh.py": ["-- --in {real}/x.glb --out-dir x", "-- --out-dir={real}/x"],
@@ -126,7 +132,7 @@ def test_other_paths_are_let_through(copy: Path) -> None:
 
 
 def test_a_new_script_with_arguments_needs_the_guard() -> None:
-    guards = ("refuse_real_scans(", "personal_paths(", "script_args()")
+    guards = ("refuse_real_scans(", "script_args()")
     unguarded = {
         path.name
         for folder in ("scripts", "blender")

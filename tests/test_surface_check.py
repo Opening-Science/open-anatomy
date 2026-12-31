@@ -182,4 +182,6 @@ def test_a_cut_off_glb_is_refused(tmp_path: Path) -> None:
 def test_real_scans_are_refused(tmp_path: Path) -> None:
     folder = tmp_path / "data" / "vitronic"
     folder.mkdir(parents=True)
-    assert main([str(glb(folder / "scan.glb", CORNERS, FACES))]) == 2
+    scan = str(glb(folder / "scan.glb", CORNERS, FACES))
+    with pytest.raises(SystemExit, match="^2$"):
+        main([scan])

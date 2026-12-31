@@ -43,7 +43,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
-from blender import personal_paths
+from blender import refuse_real_scans
 from surface_check import chunks, values
 
 FloatArray = npt.NDArray[np.float64]
@@ -271,9 +271,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--sex", choices=("male", "female"), required=True)
     args = parser.parse_args(argv)
     seg = ROOT / "data" / "work" / args.case / "seg"
-    if personal_paths([str(seg)]):
-        print("Refused: scans of real people are kept there.", file=sys.stderr)
-        return 2
+    refuse_real_scans(seg)
     try:
         target = measure_ct(seg)
         print(f"{args.case}: rise {target.rise:.0f} mm, trunk {target.width:.0f} x "
