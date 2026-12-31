@@ -341,8 +341,9 @@ def test_command_line_refuses_the_folder_of_real_scans(
     paths = dict.fromkeys(["--clean", "--damaged", "--body"], str(tmp_path / "body.glb"))
     paths["--out"] = str(tmp_path / "sheet.png")
     paths[which] = str(tmp_path / "data" / "Vitronic" / "x")
-    assert scan_sheet.main([part for pair in paths.items() for part in pair]) == 2
-    assert "Refusing real people's scans" in capsys.readouterr().err
+    with pytest.raises(SystemExit, match="^2$"):
+        scan_sheet.main([part for pair in paths.items() for part in pair])
+    assert "Refused: real people's scans" in capsys.readouterr().err
     assert not (tmp_path / "sheet.png").exists()
 
 

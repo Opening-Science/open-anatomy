@@ -298,5 +298,7 @@ def test_real_scans_are_refused(tmp_path: Path) -> None:
     folder = tmp_path / "data" / "vitronic"
     folder.mkdir(parents=True)
     real = str(glb(folder / "scan.glb", standing_body()))
-    assert sc.main(["--before", real, "--after", good]) == 2
-    assert sc.main(["--before", good, "--after", good, "--out", str(folder / "x.json")]) == 2
+    with pytest.raises(SystemExit, match="^2$"):
+        sc.main(["--before", real, "--after", good])
+    with pytest.raises(SystemExit, match="^2$"):
+        sc.main(["--before", good, "--after", good, "--out", str(folder / "x.json")])

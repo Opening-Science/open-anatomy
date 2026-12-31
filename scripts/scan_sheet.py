@@ -38,7 +38,7 @@ from pathlib import Path
 import numpy as np
 import numpy.typing as npt
 
-from blender import personal_paths
+from blender import refuse_real_scans
 from scan_damage import BoolArray, FloatArray, IntArray, Mesh, Record, nearest, read_mesh
 from shape_change import distance_to_surface
 from surface_check import chunks, values
@@ -441,9 +441,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     paths: list[Path] = [args.clean, args.damaged, args.body, args.out]
-    if refused := personal_paths([str(path) for path in paths]):
-        print(f"Refusing real people's scans: {', '.join(refused)}", file=sys.stderr)
-        return 2
+    refuse_real_scans(*paths)
     try:
         clean, damaged, rig = read_mesh(args.clean), read_mesh(args.damaged), read_rig(args.body)
         image = sheet(clean, damaged, rig, BODY_HEIGHT, LOWER_HEIGHT)

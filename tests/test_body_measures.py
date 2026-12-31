@@ -168,8 +168,9 @@ def test_real_scans_are_neither_read_nor_written(
     real.mkdir(parents=True)
     scan = write_glb(real / "scan.glb", standing())
     for args in ([str(scan)], [good, str(scan)], [good, "--out", str(real / "out.json")]):
-        assert bm.main(args) == 2
+        with pytest.raises(SystemExit, match="^2$"):
+            bm.main(args)
         shown = capsys.readouterr()
-        assert "Refusing real people's scans" in shown.err
+        assert "Refused: real people's scans" in shown.err
         assert shown.out == ""
     assert not (real / "out.json").exists()

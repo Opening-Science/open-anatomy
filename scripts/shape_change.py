@@ -46,7 +46,7 @@ import numpy as np
 import numpy.typing as npt
 from scipy.spatial import cKDTree
 
-from blender import personal_paths
+from blender import refuse_real_scans
 from surface_check import Points, Triangles, meshes
 
 Mask = npt.NDArray[np.bool_]
@@ -257,9 +257,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, help="write the figures as JSON")
     args = parser.parse_args(argv)
     paths: list[Path] = [args.before, args.after, *([args.out] if args.out else [])]
-    if refused := personal_paths([str(path) for path in paths]):
-        print(f"Refusing real people's scans: {', '.join(refused)}", file=sys.stderr)
-        return 2
+    refuse_real_scans(*paths)
     try:
         change = shape_change(read_body(args.before), read_body(args.after))
     except (OSError, ValueError, KeyError, IndexError, TypeError) as error:

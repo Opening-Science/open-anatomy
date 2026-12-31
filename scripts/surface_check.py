@@ -46,7 +46,7 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 
-from blender import personal_paths
+from blender import refuse_real_scans
 
 Points = npt.NDArray[np.float64]
 Triangles = npt.NDArray[np.int64]
@@ -209,9 +209,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--closed", action="store_true", help="fail on open edges too")
     args = parser.parse_args(argv)
     paths: list[Path] = args.glb
-    if refused := personal_paths([str(path) for path in paths]):
-        print(f"Refusing real people's scans: {', '.join(refused)}", file=sys.stderr)
-        return 2
+    refuse_real_scans(*paths)
     failed = False
     for path in paths:
         try:

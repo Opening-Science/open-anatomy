@@ -338,16 +338,14 @@ def test_a_best_size_at_annys_limit_is_reported(
 
 
 @pytest.mark.usefixtures("seg")
-@pytest.mark.parametrize(
-    ("case", "code", "said"),
-    [("../Vitronic/p1", 2, "Refused"), ("nobody", 1, "run segment.py")],
-)
 def test_command_line_stops_before_any_bake(
-    unbaked: list[tuple[str, float, float]], capsys: pytest.CaptureFixture[str],
-    case: str, code: int, said: str,
-) -> None:  # fmt: skip
-    assert size_body.main(["--case", case, "--sex", "male"]) == code
-    assert said in capsys.readouterr().err
+    unbaked: list[tuple[str, float, float]], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit, match="^2$"):
+        size_body.main(["--case", "../Vitronic/p1", "--sex", "male"])
+    assert "Refused" in capsys.readouterr().err
+    assert size_body.main(["--case", "nobody", "--sex", "male"]) == 1
+    assert "run segment.py" in capsys.readouterr().err
     assert unbaked == []
 
 

@@ -34,7 +34,7 @@ from pathlib import Path
 
 import numpy as np
 
-from blender import personal_paths
+from blender import refuse_real_scans
 from shape_change import STATURE_MM, Body, read_body
 from surface_check import Points
 
@@ -99,9 +99,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     bodies: list[Path] = args.bodies
     paths = [*bodies, *([args.out] if args.out else [])]
-    if refused := personal_paths([str(path) for path in paths]):
-        print(f"Refusing real people's scans: {', '.join(refused)}", file=sys.stderr)
-        return 2
+    refuse_real_scans(*paths)
     found: list[dict[str, float]] = []
     for path in bodies:
         try:

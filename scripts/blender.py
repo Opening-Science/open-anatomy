@@ -164,9 +164,7 @@ def main() -> int:
         shown = ".".join(map(str, found)) if found else "not a Blender this script can read"
         print(f"{blender} is {shown}; the pipeline needs Blender 5.2.x LTS.", file=sys.stderr)
         return 1
-    if refused := personal_paths(args):
-        print(f"Refusing personal data: {', '.join(refused)}", file=sys.stderr)
-        return 2
+    refuse_real_scans(*args)
 
     if task == "self-check":
         checks = [

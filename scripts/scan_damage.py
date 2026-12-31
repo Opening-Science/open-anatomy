@@ -60,7 +60,7 @@ import numpy.typing as npt
 from scipy.sparse import coo_matrix, csgraph
 from scipy.spatial import ConvexHull, KDTree
 
-from blender import personal_paths
+from blender import refuse_real_scans
 from surface_check import COMPRESSED, UnreadableError, chunks, values
 
 FloatArray = npt.NDArray[np.float64]
@@ -979,9 +979,7 @@ def main() -> None:
             parser.add_argument(f"--{flag}", type=kind, default=getattr(defaults, f.name),
                                 help=f"{basis}: {note} (default %(default)s)")  # fmt: skip
     args = parser.parse_args()
-    if refused := personal_paths([str(args.source), str(args.out)]):
-        sys.exit(f"{', '.join(refused)}: refused: real people's scans are kept there, "
-                 "and the damage model is only ever run on synthetic bodies")  # fmt: skip
+    refuse_real_scans(args.source, args.out)
     settings = Settings(**{f.name: getattr(args, f.name) for f in fields(Settings)})
     try:
         body, credit = read_mesh(args.source), credit_of(args.source)
