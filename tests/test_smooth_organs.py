@@ -91,6 +91,20 @@ def test_a_stray_voxel_is_left_out() -> None:
     assert so.smooth_shape(mask, AFFINE, "x").vertices.min() > 10
 
 
+def test_a_thin_bridge_that_the_smoothing_cuts_is_refused() -> None:
+    mask = ball(8, (15, 29, 29)) | ball(8, (43, 29, 29))
+    mask[15:44, 29, 29] = True
+    with pytest.raises(ValueError, match="cuts it in pieces"):
+        so.smooth_shape(mask, AFFINE, "x")
+
+
+def test_a_hollow_organ_is_one_piece() -> None:
+    shape = so.smooth_shape(ball(16) & ~ball(8), AFFINE, "x")
+    assert so.pieces(shape) == 1
+    from_middle = np.linalg.norm(shape.vertices - 29 * 1.5, axis=1)
+    assert from_middle.min() < 14 and from_middle.max() > 22
+
+
 def test_the_report_sees_a_tip_that_the_smoothing_takes_away() -> None:
     plain, spiked = ball(), ball()
     spiked[29, 29, 41:50] = True  # one voxel thin, nine long
@@ -111,7 +125,9 @@ def test_command_line_writes_a_credited_file_and_its_report(
 
     def read(path: Path) -> tuple[so.BoolArray, so.FloatArray]:
         # RAS: the person's right is +x, so the left kidney has the smaller x here.
-        return ball(6, (15 if "left" in path.name else 44, 29, 29)), AFFINE
+        mask = ball(6, (15 if "left" in path.name else 44, 29, 29))
+        mask[29, 55, 55] = "left" in path.name  # a stray voxel, far away
+        return mask, AFFINE
 
     monkeypatch.setattr(so, "read_mask", read)
     out = tmp_path / "kidneys.glb"
@@ -130,3 +146,5 @@ def test_command_line_writes_a_credited_file_and_its_report(
     assert report["organs"][0]["volume_ml"] == pytest.approx(
         report["organs"][0]["mask_ml"], abs=0.1
     )
+    assert [o["dropped_share"] > 0 for o in report["organs"]] == [True, False]
+    assert all(o["border_mm_most"] < 2 for o in report["organs"])

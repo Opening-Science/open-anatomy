@@ -14,9 +14,11 @@ that the surface encloses the mask's own volume.
 
 The surface comes from surface nets on an even grid (GRID_MM for a small organ,
 GRID_LARGE_MM for one above LARGE_ML), so nothing is decimated and the file stays
-small. It must be closed, and it stops when an organ is empty, cut by the scan or
-in pieces. Fine detail goes with the steps: a thin edge or tip gets shorter. The
-report says by how much, as the distance from the mask's border to the surface.
+small. It must be closed, and the script stops when an organ is empty, cut by the
+scan or in pieces, before or after the blur. Stray voxels outside the largest
+piece are left out, and the report gives their share. Fine detail goes with the
+steps: a thin edge or tip gets shorter. The report says by how much, as the
+distance from the mask's border to the surface.
 
 Writes the GLB, with the nodes and the credit mesh.py writes, and a report beside
 it. A path in a folder where real people's scans are kept is refused.
@@ -43,6 +45,8 @@ from structures import ORGANS
 
 # Loaded this way the type check needs no type information for SciPy, which ships none.
 ndimage: Any = importlib.import_module("scipy.ndimage")
+csgraph: Any = importlib.import_module("scipy.sparse.csgraph")
+sparse: Any = importlib.import_module("scipy.sparse")
 spatial: Any = importlib.import_module("scipy.spatial")
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -135,6 +139,17 @@ def is_closed(triangles: IntArray) -> bool:
     return bool((counts == 1).all()) and np.array_equal(one_way, back)
 
 
+def pieces(shape: Shape) -> int:
+    """How many outer surfaces the shape has; the inside of a hollow faces inward."""
+    n = len(shape.vertices)
+    a, b = shape.triangles[:, 0], shape.triangles[:, 1]
+    graph = sparse.coo_matrix((np.ones(len(a)), (a, b)), shape=(n, n))
+    count, label = csgraph.connected_components(graph, directed=False)
+    return sum(
+        Shape(shape.vertices, shape.triangles[label[a] == i]).volume_ml() > 0 for i in range(count)
+    )
+
+
 def smooth_shape(mask: BoolArray, affine: FloatArray, name: str) -> Shape:
     """The smooth surface of a mask, enclosing the mask's own volume.
 
@@ -168,6 +183,8 @@ def smooth_shape(mask: BoolArray, affine: FloatArray, name: str) -> Shape:
             shape = Shape(ijk @ affine[:3, :3].T + affine[:3, 3], triangles)
             if abs(shape.volume_ml() / volume - 1) < MAX_VOLUME_ERROR:
                 if is_closed(triangles):
+                    if pieces(shape) > 1:
+                        raise ValueError(f"{name}: the smoothing cuts it in pieces")
                     return shape
                 break
             least, most = (middle, most) if shape.volume_ml() > volume else (least, middle)
@@ -211,7 +228,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     report: list[dict[str, Any]] = []
     for s in wanted:
         try:
-            mask, affine = read_mask(folder / f"{s.label}.nii.gz")
+            read, affine = read_mask(folder / f"{s.label}.nii.gz")
+            mask = whole_organ(read, s.label)
             shape = smooth_shape(mask, affine, s.label)
         except (OSError, ValueError) as error:
             sys.exit(str(error))
@@ -221,6 +239,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "name": s.name, "triangles": len(shape.triangles),
             "volume_ml": round(shape.volume_ml(), 1),
             "mask_ml": round(float(mask.sum() * abs(np.linalg.det(affine[:3, :3]))) / 1000, 1),
+            "dropped_share": round(1 - float(mask.sum() / read.sum()), 4),
             "border_mm_95": round(usual, 2), "border_mm_most": round(most, 2),
         })  # fmt: skip
         print(json.dumps(report[-1]))
