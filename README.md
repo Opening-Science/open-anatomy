@@ -35,6 +35,9 @@ gitignored `data/` folder; nothing built goes into git.
 - `reference.py`: `data/reference/<body>.reference.glb`, the body with a CT's
   organs and trunk skeleton inside, and `<body>.report.json`; with `--render`,
   three PNGs per body in `data/renders/`.
+  A bone the scan cuts is left out, a cut rib with its pair and a cut shoulder
+  girdle on both sides; `data/work/<case>/<case>.reference.manifest.json` lists
+  each one and why.
 - `imaging.py`: `data/imaging/<body>/`, the slice PNGs, `<body>.imaging.glb`
   to load with the reference body, and `imaging.json`.
 
