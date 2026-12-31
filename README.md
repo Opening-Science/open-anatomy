@@ -27,6 +27,9 @@ gitignored `data/` folder; nothing built goes into git.
 
 - `mesh.py`: `data/work/<case>/<case>.organs.glb`, ten organs and vessels with
   one closed mesh each, and `<case>.organs.manifest.json`.
+- `smooth_organs.py`: `data/work/<case>/<case>.smooth.glb`, a small file of the
+  liver and kidneys (or the organs you name) with the CT outline's block steps
+  softened, and a report of how far the surface moved.
 - `bake_anny.py`: `data/bodies/anny-adult-{m,f}.rigged.glb`, a rigged
   synthetic body that matches its SHA-256 pin.
 - `reference.py`: `data/reference/<body>.reference.glb`, the body with a CT's
@@ -81,8 +84,8 @@ source.
   > segmented, meshed, smoothed and, for the reference bodies, fitted into a
   > synthetic ANNY body.
 
-  The GLBs that `mesh.py`, `imaging.py`, `assemble.py` and `fit_body.py` write
-  name the dataset's creator, DOI and case in their asset copyright; the last
+  The GLBs that `mesh.py`, `smooth_organs.py`, `imaging.py`, `assemble.py` and
+  `fit_body.py` write name the dataset's creator, DOI and case in their asset copyright; the last
   two also credit ANNY. `cleanup_mesh.py`, `fit_atlas.py` and `scan_damage.py`
   keep the copyright of the file they are given; if it has none, add the credit
   yourself.
