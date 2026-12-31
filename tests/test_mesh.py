@@ -166,8 +166,8 @@ def test_an_empty_mask_is_a_stray_label_not_a_crash(tmp_path: Path) -> None:
     assert mesh.cut_reason(path) == "absent or a stray label"
 
 
-# The reference set's girdle and rib rules live inline in main(). They are run
-# through main() with cut_reason and the surface builders replaced by stubs, so
+# The reference set's girdle and rib rules (reference_rules) are run through
+# main() with cut_reason and the surface builders replaced by stubs, so
 # only the rules and the manifest they produce are exercised.
 
 TETRA = np.array([[0, 0, 0], [10, 0, 0], [0, 10, 0], [0, 0, 10]], dtype=np.float64)
@@ -449,7 +449,8 @@ def test_smoothest_bisects_to_the_target_volume() -> None:
     fine = np.asarray(zoomed, dtype=np.float32)
     voxel_mm3 = float(crop.sum() * SPACING.prod())
     for share in (0.9, 1.0, 1.1):
-        poly = mesh.smoothest(fine, SPACING, 1.0, share * voxel_mm3)
+        poly, cut = mesh.smoothest(fine, SPACING, 1.0, share * voxel_mm3)
+        assert cut == 0
         assert mesh.enclosed_volume(poly) == pytest.approx(share * voxel_mm3, rel=0.01)
 
 
@@ -463,6 +464,68 @@ def test_only_the_largest_piece_counts_for_a_single_structure(tmp_path: Path) ->
     assert closed_volume_ml(vertices, triangles) == pytest.approx(
         voxel_ml, rel=mesh.MAX_VOLUME_DRIFT
     )
+
+
+def two_balls(gap: int) -> tuple[Mask, Mask, FloatArray]:
+    """A large and a small ball in 1.5 mm voxels, their near sides gap voxels apart."""
+    grid = np.indices((64, 40, 40)).transpose(1, 2, 3, 0) - 20
+    apart = np.array([13 + 8 + gap, 0, 0])
+    large, small = (grid**2).sum(-1) <= 169, ((grid - apart) ** 2).sum(-1) <= 64
+    return large, small, np.diag([1.5, 1.5, 1.5, 1.0])
+
+
+def test_a_part_the_blur_separates_is_counted_not_hidden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The balls hang together by a bridge one voxel thin, which this blur breaks.
+    monkeypatch.setattr(mesh, "BLUR_VOXELS", (1.0,))
+    large, small, affine = two_balls(gap=6)
+    mask = large | small
+    mask[33:42, 20, 20] = True
+    path = save(tmp_path / "m.nii.gz", mask, affine)
+    vertices, triangles, voxel_ml, share = mesh.surface(path, 40000)
+    assert share == pytest.approx(small.sum() / mask.sum(), abs=0.02)
+    assert share > mesh.MAX_DROPPED_SHARE
+    # The large ball is not blown up to make up for the small one.
+    large_ml = float(large.sum()) * 1.5**3 / 1000
+    assert closed_volume_ml(vertices, triangles) == pytest.approx(large_ml, rel=0.02)
+    assert voxel_ml == pytest.approx(large_ml, rel=0.02)
+
+
+def test_a_lighter_blur_keeps_a_thin_bridge(tmp_path: Path) -> None:
+    large, small, affine = two_balls(gap=6)
+    mask = large | small
+    mask[33:42, 20, 20] = True
+    crop = np.pad(mask, 2).astype(np.float32)
+    zoomed = mesh.ndimage.zoom(crop, mesh.UPSAMPLE, order=1, grid_mode=True, mode="nearest")
+    fine = np.asarray(zoomed, dtype=np.float32)
+    _, cut = mesh.smoothest(fine, np.full(3, 1.5), mesh.BLUR_VOXELS[0], mask.sum() * 1.5**3)
+    assert cut > mesh.MAX_DROPPED_SHARE  # the first blur breaks it
+    _, _, voxel_ml, share = mesh.surface(save(tmp_path / "m.nii.gz", mask, affine), 40000)
+    assert share == 0
+    assert voxel_ml == pytest.approx(mask.sum() * 1.5**3 / 1000)
+
+
+def test_a_hollow_is_not_a_separate_piece(tmp_path: Path) -> None:
+    large, _, affine = two_balls(gap=0)
+    grid = np.indices(large.shape).transpose(1, 2, 3, 0) - 20
+    path = save(tmp_path / "m.nii.gz", large & ((grid**2).sum(-1) > 25), affine)
+    assert mesh.surface(path, 40000)[3] == 0
+
+
+def test_what_was_trimmed_before_counts_as_dropped(tmp_path: Path) -> None:
+    large, small, affine = two_balls(gap=6)
+    path = save(tmp_path / "rib.nii.gz", large | small, affine)
+    share = mesh.surface(path, 40000, mask=large)[3]
+    assert share == pytest.approx(small.sum() / (large.sum() + small.sum()))
+
+
+def test_the_organ_set_needs_no_ct(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_ct(_: Path) -> None:
+        raise AssertionError("the CT was read")
+
+    monkeypatch.setattr(mesh, "scan_outside", no_ct)
+    assert run_main(tmp_path, monkeypatch, {}, "organs")["dropped"] == []
 
 
 def test_decimating_hard_keeps_the_surface_closed(tmp_path: Path) -> None:

@@ -11,10 +11,12 @@ largest connected piece, decimate it to at most --max-triangles (organs) or
 --max-bone-triangles (bones) while it stays closed, and orient the normals
 outward. Coordinates go from the CT's RAS millimetres to glTF metres (+Y up,
 +Z anterior, +X the body's left), and the whole set is moved so its bounding
-box is centred on the origin. The share of a single structure's voxels outside
-its largest piece goes into the manifest as dropped_share; above
-MAX_DROPPED_SHARE an organ stops the run (an organ in two pieces is a
-segmentation problem, not noise), while a bone only warns.
+box is centred on the origin. If a blur separates a part from the rest, a
+lighter one is tried. The share of a structure outside its largest piece (stray
+voxels, a rib's trimmed knobs, a part no blur could keep attached) goes
+into the manifest as dropped_share; above MAX_DROPPED_SHARE an organ stops the
+run (an organ in two pieces is a segmentation problem, not noise), while a bone
+only warns.
 
 --set organs (the default) needs every organ; --set reference adds the trunk
 skeleton and lists, rather than meshes, a bone the scan misses or cuts; a cut
@@ -270,8 +272,10 @@ def contour(image: vtk.vtkImageData, level: float) -> vtk.vtkFlyingEdges3D:
     return edges
 
 
-def finished(image: vtk.vtkImageData, level: float) -> vtk.vtkPolyData:
-    """Contour at level, smooth (windowed sinc), keep the largest piece."""
+def finished(image: vtk.vtkImageData, level: float) -> tuple[vtk.vtkPolyData, float]:
+    """Contour at level, smooth (windowed sinc), keep the largest piece. Also gives the
+    share of the whole surface's volume that lies in the other pieces. An inner wall
+    round a hollow is no piece: it is left out and not counted."""
     edges = contour(image, level)  # kept referenced: VTK must not lose it mid-pipeline
     smooth = vtk.vtkWindowedSincPolyDataFilter()
     smooth.SetInputConnection(edges.GetOutputPort())
@@ -283,13 +287,29 @@ def finished(image: vtk.vtkImageData, level: float) -> vtk.vtkPolyData:
     smooth.NonManifoldSmoothingOn()
     regions = vtk.vtkPolyDataConnectivityFilter()
     regions.SetInputConnection(smooth.GetOutputPort())
-    regions.SetExtractionModeToLargestRegion()
+    regions.SetExtractionModeToAllRegions()
+    regions.ColorRegionsOn()
+    regions.Update()
+    every = regions.GetOutput()
+    if every.GetNumberOfCells() == 0:
+        return every, 0.0
+    points = vtk_to_numpy(every.GetPoints().GetData()).astype(np.float64)
+    triangles = triangles_of(every)
+    a, b, c = (points[triangles[:, i]] - points[0] for i in range(3))
+    region = vtk_to_numpy(every.GetPointData().GetArray("RegionId"))[triangles[:, 0]]
+    volumes = np.bincount(region, np.einsum("ij,ij->i", a, np.cross(b, c)) / 6)
+    largest = int(np.argmax(np.abs(volumes)))
+    solid = volumes * np.sign(volumes[largest])  # an inner wall is wound the other way
+    cut = 1 - float(solid[largest] / solid[solid > 0].sum())
+    regions.SetExtractionModeToSpecifiedRegions()
+    regions.InitializeSpecifiedRegionList()
+    regions.AddSpecifiedRegion(largest)
     clean = vtk.vtkCleanPolyData()
     clean.SetInputConnection(regions.GetOutputPort())
     clean.Update()
     result = vtk.vtkPolyData()
     result.DeepCopy(clean.GetOutput())
-    return result
+    return result, cut
 
 
 def enclosed_volume(poly: vtk.vtkPolyData) -> float:
@@ -350,22 +370,26 @@ def straighten(fine: np.ndarray, voxels_mm: np.ndarray, spacing: np.ndarray) -> 
     return warped.reshape(fine.shape).astype(np.float32)
 
 
-def smoothest(fine: np.ndarray, spacing: np.ndarray, blur, target: float) -> vtk.vtkPolyData:
+def smoothest(
+    fine: np.ndarray, spacing: np.ndarray, blur, target: float
+) -> tuple[vtk.vtkPolyData, float]:
     """The finished surface of the upsampled mask blurred by `blur` source voxels
-    (one value, or one per axis), at the contour level whose finished volume is
-    the target (bisection)."""
+    (one value, or one per axis), at the contour level where all its pieces together
+    hold the target volume (bisection). Only the largest is returned, with the share
+    of the volume in the others: it is never blown up to make up for them."""
     field = ndimage.gaussian_filter(fine, np.asarray(blur, dtype=float) * UPSAMPLE)
     image = vtk.vtkImageData()
     image.SetDimensions(*field.shape)
     image.SetSpacing(*(spacing / UPSAMPLE))
     image.SetOrigin(*(-spacing * (UPSAMPLE - 1) / (2 * UPSAMPLE)))
     image.GetPointData().SetScalars(numpy_to_vtk(field.ravel(order="F"), deep=True))
-    # The level is chosen on the finished surface (contoured, smoothed and cut
-    # to the largest piece), so neither the blur nor the smoothing moves its volume.
+    # The level is chosen on the finished surface (contoured and smoothed), so
+    # neither the blur nor the smoothing moves its volume.
     low, high = 0.05, 0.95
     for _ in range(LEVEL_STEPS):
         level = (low + high) / 2
-        if enclosed_volume(finished(image, level)) > target:
+        poly, cut = finished(image, level)
+        if enclosed_volume(poly) / (1 - cut) > target:
             low = level
         else:
             high = level
@@ -381,8 +405,10 @@ def surface(
 ) -> tuple[np.ndarray, np.ndarray, float, float]:
     """Returns (vertices in RAS mm, triangles, voxel volume in ml, dropped share).
 
-    The dropped share is the part of the mask's voxels outside its largest
-    piece, which is the only one kept.
+    The dropped share is the part of the file's mask that the mesh does not
+    hold: what the caller already took off (mask), the pieces beside the
+    largest, and any part the blur separated from it. The voxel volume is that
+    of the part the mesh holds.
 
     The mask is upsampled 2x and blurred (Gaussian, one source voxel; half or a
     quarter where a thin, lobed structure would come apart), so the surface
@@ -393,7 +419,8 @@ def surface(
     of the noise.
     """
     image = nib.Nifti1Image.from_filename(path)
-    data = mask if mask is not None else np.asanyarray(image.dataobj) > 0
+    raw = np.asanyarray(image.dataobj) > 0
+    data = raw if mask is None else mask
     if not data.any():
         raise ValueError(f"{path.name} is empty")
     # The volume to keep is that of the largest piece. Stray voxels a segmentation
@@ -401,7 +428,7 @@ def surface(
     labels, count = ndimage.label(data, structure=np.ones((3, 3, 3)))
     sizes = np.bincount(labels.ravel())[1:]
     data = labels == int(sizes.argmax()) + 1  # the contour level must be tuned on what is kept
-    dropped = 1 - float(sizes.max()) / float(sizes.sum())
+    kept = float(sizes.max()) / float(raw.sum())
     lo = np.maximum(np.argwhere(data).min(0) - 3, 0)
     hi = np.argwhere(data).max(0) + 4
     crop = np.pad(data[lo[0] : hi[0], lo[1] : hi[1], lo[2] : hi[2]], PAD).astype(np.float32)
@@ -422,13 +449,17 @@ def surface(
         blurs = list(BLUR_VOXELS)
     if centreline:
         fine = straighten(fine, np.argwhere(crop > 0) * spacing, spacing)
-    poly = None
-    for blur in blurs:
-        poly = smoothest(fine, spacing, blur, target)
-        if abs(enclosed_volume(poly) / target - 1) <= BLUR_TOLERANCE:
-            break  # a thin, lobed organ (the pancreas) can need a lighter blur
-    if poly is None:
-        raise ValueError(f"{path.name}: no blur to try")
+    poly, cut = smoothest(fine, spacing, blurs[0], target)
+    for blur in blurs[1:]:
+        volume_kept = abs(enclosed_volume(poly) / (target * (1 - cut)) - 1) <= BLUR_TOLERANCE
+        if volume_kept and cut <= MAX_DROPPED_SHARE:
+            break
+        # A thin, lobed organ (the pancreas) can need a lighter blur, and so can a
+        # thin bridge: a heavy blur breaks it and separates the part beyond.
+        lighter, lighter_cut = smoothest(fine, spacing, blur, target)
+        if lighter_cut <= max(cut, MAX_DROPPED_SHARE):
+            poly, cut = lighter, lighter_cut
+    target *= 1 - cut
 
     if poly.GetNumberOfCells() > max_triangles:
         poly = decimate(poly, max_triangles)
@@ -438,7 +469,7 @@ def surface(
     # The padded crop's first voxel sits at the origin.
     ijk = points / spacing + lo - PAD
     ras = ijk @ affine_of(image)[:3, :3].T + affine_of(image)[:3, 3]
-    return ras, triangles.astype(np.uint32), target / 1000, dropped
+    return ras, triangles.astype(np.uint32), target / 1000, 1 - kept * (1 - cut)
 
 
 def outward(vertices: np.ndarray, triangles: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -617,17 +648,19 @@ def main() -> None:
     refuse_real_scans(work, glb, ct_path, *masks)
     work.mkdir(parents=True, exist_ok=True)
     parts, missing, dropped, landmarks = [], [], [], []
-    if not ct_path.exists() and not args.synthetic:
-        sys.exit(f"{ct_path} is missing: the CT is needed to see where the scan ends")
-    outside = scan_outside(ct_path) if ct_path.exists() else None
-    reasons = {label: cut_reason(seg_dir / f"{label}.nii.gz", outside) for label in labels}
+    reasons, outside = {}, None
     if args.set == "reference":
-        reasons = reference_rules(reasons)
+        if not ct_path.exists() and not args.synthetic:
+            sys.exit(f"{ct_path} is missing: the CT is needed to see where the scan ends")
+        outside = scan_outside(ct_path) if ct_path.exists() else None
+        reasons = reference_rules(
+            {label: cut_reason(seg_dir / f"{label}.nii.gz", outside) for label in labels}
+        )
     for s in SETS[args.set]:
         bone = s.system == "skeletal"
         cap = args.max_bone_triangles if bone else args.max_triangles
         path = seg_dir / f"{s.label}.nii.gz"
-        reason = reasons[s.label] if args.set == "reference" else None
+        reason = reasons.get(s.label)
         if reason and not bone:
             sys.exit(f"{s.label}: {reason} in {args.case}; organs must be whole")
         if reason:
@@ -663,7 +696,8 @@ def main() -> None:
             continue
         if share > MAX_DROPPED_SHARE:
             message = (
-                f"{s.label}: {share:.1%} of its volume is outside its largest piece "
+                f"{s.label}: {share:.1%} of its volume is outside its largest piece"
+                f"{f', {trimmed_ml:.1f} ml of it trimmed as knobs' if trimmed_ml else ''} "
                 f"(at most {MAX_DROPPED_SHARE:.0%} may be dropped from an organ)"
             )
             if not bone:
@@ -742,7 +776,12 @@ def main() -> None:
         # heads) and never released, like the trunk outline.
         marks = []
         for s in landmarks:
-            ras, triangles, _, _ = surface(seg_dir / f"{s.label}.nii.gz", args.max_bone_triangles)
+            ras, triangles, _, share = surface(
+                seg_dir / f"{s.label}.nii.gz", args.max_bone_triangles
+            )
+            if share > MAX_DROPPED_SHARE:
+                print(f"warning: {s.label}, a landmark: {share:.1%} of its volume is outside "
+                      "its largest piece", file=sys.stderr)  # fmt: skip
             vertices = (ras @ RAS_TO_GLTF.T - centre).astype(np.float32)
             triangles, normals = outward(vertices, triangles)
             marks.append({"structure": s, "vertices": vertices, "triangles": triangles,
