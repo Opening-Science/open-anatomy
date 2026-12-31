@@ -26,6 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from blender import refuse_real_scans  # noqa: E402
 from structures import ORGANS, REFERENCE  # noqa: E402
 
 SOURCES = json.loads((ROOT / "sources.json").read_text())
@@ -114,6 +115,7 @@ def main() -> None:
     parser.add_argument("--case", default=SOURCES["default"]["case"])
     parser.add_argument("--pick", action="store_true")
     args = parser.parse_args()
+    refuse_real_scans(ROOT / "data" / "cases" / args.case)
     zip_path = fetch_source(args.source)
     if args.pick:
         pick(zip_path)

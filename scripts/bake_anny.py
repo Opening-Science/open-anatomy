@@ -68,6 +68,8 @@ import roma  # noqa: E402  (installed with anny)
 import torch  # noqa: E402
 from anny.paths import get_anny_cache_path  # noqa: E402
 
+from blender import refuse_real_scans  # noqa: E402
+
 PHENOTYPES = {
     "male": {"gender": 0.0, "age": 2 / 3},
     "female": {"gender": 1.0, "age": 2 / 3},
@@ -286,6 +288,7 @@ def main() -> int:
     parser.add_argument("--weight", type=share, help="0 to 1; ANNY's middle, 0.5, if left out")
     parser.add_argument("--height", type=share, help="0 to 1; ANNY's middle, 0.5, if left out")
     args = parser.parse_args()
+    refuse_real_scans(args.out)
     size = {k: v for k in ("weight", "height") if (v := getattr(args, k)) is not None}
     # The bake needs only ANNY's CC0 shapes. The non-commercial bundle maps ANNY
     # to SMPL and SMPL-X, which this project never uses: refuse if it is present.

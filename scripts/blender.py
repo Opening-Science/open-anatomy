@@ -19,7 +19,8 @@ scans are kept (REAL_SCANS below) is refused, input or output, in capital or
 small letters, given as `--flag path` or
 `--flag=path`: the scripts are only ever run on synthetic bodies, open atlases
 and open CT data, never on a scan of a person. self-check tests that guard
-first, with or without Blender.
+first, with or without Blender, and then that each script refuses such a path
+when Blender is started without this runner.
 
 Ported from twin-llm's scripts/blender/run.ts and blender-bin.ts (a4058fa8,
 Apache-2.0).
@@ -90,6 +91,32 @@ def personal_paths(args: list[str]) -> list[str]:
     return found
 
 
+def refuse_real_scans(*paths: str | Path) -> None:
+    """Exits when a path leads into a folder of REAL_SCANS, before anything is read or written.
+
+    The path is not repeated: a folder there can carry a person's name.
+    """
+    if personal_paths([str(path) for path in paths]):
+        print("Refused: real people's scans are kept there (REAL_SCANS in scripts/blender.py).",
+              file=sys.stderr)  # fmt: skip
+        sys.exit(2)
+
+
+def unguarded(blender: str) -> list[str]:
+    """The scripts that do not refuse a real scan when Blender runs them directly."""
+    scripts = [ROOT / "blender" / name for name in SCRIPTS.values()]
+    found = []
+    for script in (*scripts, ROOT / "scripts" / "render.py"):
+        command = [blender, "--background", "--factory-startup", "--python", str(script), "--"]
+        done = subprocess.run(
+            [*command, "--in", "data/real/none.glb", "--out", "data/work/none.glb"],
+            cwd=ROOT, capture_output=True, text=True,
+        )  # fmt: skip
+        if done.returncode != 2 or "Refused: real people's scans" not in done.stderr:
+            found.append(script.name)
+    return found
+
+
 def guard_check() -> list[str]:
     """Failures of personal_paths on cases it must refuse and cases it must let through."""
     refused = [
@@ -149,6 +176,7 @@ def main() -> int:
             (ROOT / "blender" / "fit_body.py", ["--self-check"]),
         ]
         failed = [s.name for s, a in checks if run(blender, s, a) != 0]
+        failed += [f"{name} does not refuse real scans" for name in unguarded(blender)]
         print("all Blender self-checks passed" if not failed else f"failed: {', '.join(failed)}")
         return 1 if failed else 0
     return run(blender, ROOT / "blender" / SCRIPTS[task], args)

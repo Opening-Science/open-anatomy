@@ -16,9 +16,14 @@ from __future__ import annotations
 import argparse
 import math
 import sys
+from pathlib import Path
 
 import bpy
 from mathutils import Vector
+
+sys.path.append(str(Path(__file__).resolve().parent))
+
+from blender import refuse_real_scans  # noqa: E402
 
 BACKGROUND = (0.82, 0.82, 0.80)
 
@@ -30,7 +35,9 @@ def parse() -> argparse.Namespace:
     parser.add_argument("--out", required=True)
     parser.add_argument("--size", default="1440x1080")
     parser.add_argument("--samples", type=int, default=64)
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    refuse_real_scans(args.glb, args.out)
+    return args
 
 
 def use_gpu(scene: bpy.types.Scene) -> None:

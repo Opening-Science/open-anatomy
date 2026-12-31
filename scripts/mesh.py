@@ -51,6 +51,7 @@ from vtkmodules.util.numpy_support import numpy_to_vtk, vtk_to_numpy  # noqa: E4
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from blender import refuse_real_scans  # noqa: E402
 from structures import SETS, Structure, node_name  # noqa: E402
 
 # RAS millimetres to glTF metres: X = -R (the body's left), Y = S, Z = A.
@@ -340,8 +341,13 @@ def main() -> None:
     )
 
     work = args.out_dir or ROOT / "data" / "work" / args.case
-    work.mkdir(parents=True, exist_ok=True)
     seg_dir = args.seg_dir or work / "seg"
+    glb = work / f"{args.case}.{args.set}.glb"
+    masks = [
+        seg_dir / f"{label}.nii.gz" for label in (*(s.label for s in SETS[args.set]), "body_trunc")
+    ]
+    refuse_real_scans(work, glb, *masks)
+    work.mkdir(parents=True, exist_ok=True)
     parts, missing = [], []
     for s in SETS[args.set]:
         bone = s.system == "skeletal"
@@ -390,7 +396,6 @@ def main() -> None:
         if signed_volume(p["vertices"], p["triangles"]) <= 0:
             sys.exit(f"{name}: the normals point inward")
 
-    glb = work / f"{args.case}.{args.set}.glb"
     write_glb(glb, parts, attribution)
     outline_path = seg_dir / "body_trunc.nii.gz"
     if args.set == "reference" and outline_path.exists():
