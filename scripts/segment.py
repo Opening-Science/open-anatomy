@@ -14,6 +14,11 @@ skull and brain, which imaging.py's head guard needs.
 Only tasks in structures.ALLOWED_TASKS run; TotalSegmentator's licensed tasks
 are never used. GPU inference is not bit-exact, so masks can differ by a few
 boundary voxels between machines; the Dice scores show by how much.
+
+TotalSegmentator sends usage statistics to its makers unless told not to. This
+script turns them off first, and stops if it cannot. The setting is
+TotalSegmentator's own (send_usage_stats in its config.json), so it stays off
+for this user's other runs too. Model files are still downloaded when missing.
 """
 
 from __future__ import annotations
@@ -44,6 +49,20 @@ def mask(path: Path) -> np.ndarray:
     return np.asanyarray(nib.Nifti1Image.from_filename(path).dataobj) > 0
 
 
+def stop_usage_statistics() -> None:
+    """Turns off TotalSegmentator's usage statistics, and exits when that fails."""
+    from totalsegmentator.config import (  # pyright: ignore[reportMissingImports]
+        get_config_key,
+        set_config_key,
+        setup_totalseg,
+    )
+
+    setup_totalseg()  # writes the config file, with statistics on, when there is none
+    set_config_key("send_usage_stats", False)
+    if get_config_key("send_usage_stats") is not False:
+        sys.exit("TotalSegmentator's usage statistics could not be turned off; nothing was run.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("--case", required=True)
@@ -64,6 +83,7 @@ def main() -> None:
         totalsegmentator,
     )
 
+    stop_usage_statistics()
     case_dir = ROOT / "data" / "cases" / args.case
     out = ROOT / "data" / "work" / args.case / "seg"
     out.mkdir(parents=True, exist_ok=True)
