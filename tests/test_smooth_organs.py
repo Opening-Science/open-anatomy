@@ -94,13 +94,38 @@ def test_a_stray_voxel_is_left_out() -> None:
 def test_a_thin_bridge_that_the_smoothing_cuts_is_refused() -> None:
     mask = ball(8, (15, 29, 29)) | ball(8, (43, 29, 29))
     mask[15:44, 29, 29] = True
-    with pytest.raises(ValueError, match="cuts it in pieces"):
+    with pytest.raises(ValueError, match="no closed surface in one piece"):
         so.smooth_shape(mask, AFFINE, "x")
+
+
+def test_a_speck_that_the_smoothing_cuts_off_is_left_out() -> None:
+    mask = ball(14, (20, 29, 29)) | ball(4, (45, 29, 29))
+    mask[20:46, 29, 29] = True
+    shape = so.smooth_shape(mask, AFFINE, "x")
+    assert 0 < shape.dropped < so.MAX_DROPPED_SHARE
+    assert shape.vertices[:, 0].max() < 38 * 1.5  # the speck starts at voxel 41
+    assert so.is_closed(shape.triangles)
+    assert shape.volume_ml() == pytest.approx(mask.sum() * 1.5**3 / 1000, rel=so.MAX_VOLUME_ERROR)
+
+
+@pytest.mark.parametrize("thick", [1, 2])
+def test_a_thin_sheet_keeps_its_volume(thick: int) -> None:
+    mask = np.zeros((SIZE, SIZE, SIZE), bool)
+    mask[15:45, 15:45, 29 : 29 + thick] = True
+    shape = so.smooth_shape(mask, AFFINE, "x")
+    assert shape.volume_ml() == pytest.approx(mask.sum() * 1.5**3 / 1000, rel=so.MAX_VOLUME_ERROR)
+
+
+def test_a_rod_too_thin_to_keep_is_refused_by_name() -> None:
+    mask = np.zeros((SIZE, SIZE, SIZE), bool)
+    mask[29, 29, 15:45] = True
+    with pytest.raises(ValueError, match="rod: no closed surface in one piece"):
+        so.smooth_shape(mask, AFFINE, "rod")
 
 
 def test_a_hollow_organ_is_one_piece() -> None:
     shape = so.smooth_shape(ball(16) & ~ball(8), AFFINE, "x")
-    assert so.pieces(shape) == 1
+    assert shape.dropped == 0
     from_middle = np.linalg.norm(shape.vertices - 29 * 1.5, axis=1)
     assert from_middle.min() < 14 and from_middle.max() > 22
 

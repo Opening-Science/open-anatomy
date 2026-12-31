@@ -15,8 +15,8 @@ that the surface encloses the mask's own volume.
 The surface comes from surface nets on an even grid (GRID_MM for a small organ,
 GRID_LARGE_MM for one above LARGE_ML), so nothing is decimated and the file stays
 small. It must be closed, and the script stops when an organ is empty, cut by the
-scan or in pieces, before or after the blur. Stray voxels outside the largest
-piece are left out, and the report gives their share. Fine detail goes with the
+scan or in pieces, before or after the blur. Specks outside the largest piece, up
+to MAX_DROPPED_SHARE, are left out, and the report gives their share. Fine detail goes with the
 steps: a thin edge or tip gets shorter. The report says by how much, as the
 distance from the mask's border to the surface.
 
@@ -45,8 +45,6 @@ from structures import ORGANS
 
 # Loaded this way the type check needs no type information for SciPy, which ships none.
 ndimage: Any = importlib.import_module("scipy.ndimage")
-csgraph: Any = importlib.import_module("scipy.sparse.csgraph")
-sparse: Any = importlib.import_module("scipy.sparse")
 spatial: Any = importlib.import_module("scipy.spatial")
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -74,6 +72,7 @@ class Shape:
 
     vertices: FloatArray
     triangles: IntArray
+    dropped: float = 0.0  # the share the smoothing cut off, which is left out
 
     def volume_ml(self) -> float:
         a, b, c = (self.vertices[self.triangles[:, i]] for i in range(3))
@@ -139,15 +138,15 @@ def is_closed(triangles: IntArray) -> bool:
     return bool((counts == 1).all()) and np.array_equal(one_way, back)
 
 
-def pieces(shape: Shape) -> int:
-    """How many outer surfaces the shape has; the inside of a hollow faces inward."""
-    n = len(shape.vertices)
-    a, b = shape.triangles[:, 0], shape.triangles[:, 1]
-    graph = sparse.coo_matrix((np.ones(len(a)), (a, b)), shape=(n, n))
-    count, label = csgraph.connected_components(graph, directed=False)
-    return sum(
-        Shape(shape.vertices, shape.triangles[label[a] == i]).volume_ml() > 0 for i in range(count)
-    )
+def one_piece(field: FloatArray, level: float) -> tuple[FloatArray, float]:
+    """The field with only its largest part above the level, and the share that was cut off."""
+    inside = field > level
+    if not inside.any():  # a thin organ's blur stays below a high level
+        return field, 0.0
+    labels: IntArray = ndimage.label(inside)[0]
+    sizes = np.bincount(labels.ravel())[1:]
+    rest = inside & (labels != int(np.argmax(sizes)) + 1)
+    return np.where(rest, 0.0, field), float(rest.sum() / inside.sum())
 
 
 def smooth_shape(mask: BoolArray, affine: FloatArray, name: str) -> Shape:
@@ -178,17 +177,16 @@ def smooth_shape(mask: BoolArray, affine: FloatArray, name: str) -> Shape:
         least, most = 0.2, 0.8
         for _ in range(14):
             middle = (least + most) / 2
-            points, triangles = nets(field, middle)
+            kept, cut = one_piece(field, middle)
+            points, triangles = nets(kept, middle)
             ijk = points * step + start + low
-            shape = Shape(ijk @ affine[:3, :3].T + affine[:3, 3], triangles)
+            shape = Shape(ijk @ affine[:3, :3].T + affine[:3, 3], triangles, cut)
             if abs(shape.volume_ml() / volume - 1) < MAX_VOLUME_ERROR:
-                if is_closed(triangles):
-                    if pieces(shape) > 1:
-                        raise ValueError(f"{name}: the smoothing cuts it in pieces")
+                if is_closed(triangles) and cut <= MAX_DROPPED_SHARE:
                     return shape
                 break
             least, most = (middle, most) if shape.volume_ml() > volume else (least, middle)
-    raise ValueError(f"{name}: no closed surface with the mask's volume of {volume:.1f} ml")
+    raise ValueError(f"{name}: no closed surface in one piece holds its mask's {volume:.1f} ml")
 
 
 def distances(shape: Shape, mask: BoolArray, affine: FloatArray) -> tuple[float, float]:
@@ -239,7 +237,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "name": s.name, "triangles": len(shape.triangles),
             "volume_ml": round(shape.volume_ml(), 1),
             "mask_ml": round(float(mask.sum() * abs(np.linalg.det(affine[:3, :3]))) / 1000, 1),
-            "dropped_share": round(1 - float(mask.sum() / read.sum()), 4),
+            "dropped_share": round(1 - float(mask.sum() / read.sum()) * (1 - shape.dropped), 4),
             "border_mm_95": round(usual, 2), "border_mm_most": round(most, 2),
         })  # fmt: skip
         print(json.dumps(report[-1]))
