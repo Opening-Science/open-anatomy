@@ -434,7 +434,8 @@ def main() -> None:
     case = sources["references"][args.body]["case"]
     work = ROOT / "data" / "work" / case
     out = ROOT / "data" / "imaging" / args.body
-    refuse_real_scans(ROOT / "data" / "cases" / case / "ct.nii.gz", work / "seg", out)
+    masks = (work / "seg").glob("*.nii.gz")
+    refuse_real_scans(ROOT / "data" / "cases" / case / "ct.nii.gz", work / "seg", *masks, out)
     manifest = json.loads((work / f"{case}.reference.manifest.json").read_text())
     report = json.loads((ROOT / "data" / "reference" / f"{args.body}.report.json").read_text())
     centre = np.array(manifest["centre_offset_m"])

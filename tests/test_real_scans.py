@@ -104,6 +104,7 @@ def test_every_folder_of_real_scans_is_refused(copy: Path, folder: str) -> None:
         ("scripts/mesh.py", ["--case", "s1086"], "data/work/s1086/seg/liver.nii.gz"),
         ("scripts/imaging.py", [], "data/cases/s0903/ct.nii.gz"),
         ("scripts/imaging.py", [], "data/work/s0903"),
+        ("scripts/imaging.py", [], "data/work/s0903/seg/liver.nii.gz"),
     ],
 )
 def test_a_link_to_a_real_scan_is_refused(
