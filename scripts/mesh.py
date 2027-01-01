@@ -419,7 +419,7 @@ def end_gap(mask: np.ndarray, affine: np.ndarray, vertices: np.ndarray) -> float
     spacing = np.linalg.norm(affine[:3, :3], axis=0)
     _, way = walk(voxels * spacing, spacing)
     tips = voxels[way[[0, -1]]] @ affine[:3, :3].T + affine[:3, 3]
-    return float(cKDTree(vertices).query(tips)[0].max())
+    return float(np.max(cKDTree(vertices).query(tips)[0]))
 
 
 def smoothest(
@@ -730,10 +730,11 @@ def main() -> None:
                     # A head cut by the scan would fit a joint to the cut face.
                     dropped[-1]["landmark"] = f"not used: cut at {''.join(sorted(faces))}"
             continue
-        knobless, trimmed_ml = None, 0.0
+        rib, knobless, trimmed_ml = None, None, 0.0
         if s.label.startswith("rib_") and path.exists():
             image = nib.Nifti1Image.from_filename(path)
             affine, whole = affine_of(image), np.asanyarray(image.dataobj) > 0
+            rib = (whole, affine)
             knobless, trimmed_ml = trim_knobs(
                 whole,
                 float(abs(np.linalg.det(affine[:3, :3]))) / 1000,
@@ -752,8 +753,8 @@ def main() -> None:
             missing.append(s.label)
             continue
         gap = None
-        if s.label.startswith("rib_") and path.exists():
-            gap = end_gap(whole, affine, ras)
+        if rib is not None:
+            gap = end_gap(*rib, ras)
             if gap > MAX_END_GAP_MM:
                 print(f"warning: {s.label}: its surface stops {gap:.1f} mm short of its mask",
                       file=sys.stderr)  # fmt: skip
