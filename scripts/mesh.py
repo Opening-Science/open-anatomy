@@ -70,8 +70,9 @@ STERNUM_BLURS = ((1.0, 3.0), (0.75, 2.0), (0.5, 1.5))  # its ripples span severa
 KNOB_MAX_ML = 1.0  # a lump the opening separates from a rib is taken off below this volume
 RIB_BIN_MM = 3.0
 RIB_SMOOTH_MM = 9.0
-RIB_LENGTH_LOSS_MM = 2.0  # taking knobs off may shorten a rib by at most this
-MAX_END_GAP_MM = 3.0  # a rib's surface that stops shorter of the mask's ends than this warns
+# Taking knobs off may shorten the walk from end to end by this; a tip can lose a little more.
+RIB_LENGTH_LOSS_MM = 2.0
+MAX_END_GAP_MM = 3.0  # a rib's surface that stays farther from a tip of its mask than this warns
 PAD = 2  # empty voxels around a crop, so the surface closes
 UPSAMPLE = 2
 BLUR_VOXELS = (1.0, 0.5, 0.25)  # Gaussian sigmas to try, in source voxels
@@ -408,22 +409,17 @@ def straighten(fine: np.ndarray, voxels_mm: np.ndarray, spacing: np.ndarray) -> 
 
 
 def end_gap(mask: np.ndarray, affine: np.ndarray, vertices: np.ndarray) -> float:
-    """How far in mm a long bone's surface (RAS mm) stops short of its mask at the
-    worse of its two ends, measured along the bone there. Volume cannot show this:
-    a rib that is shorter and thicker holds the same."""
+    """How far in mm a long bone's surface (RAS mm) stays from the tips of its mask's
+    largest piece, at the worse of the two. Volume cannot show this: a rib that is
+    shorter and thicker holds the same."""
+    from scipy.spatial import cKDTree
+
     labels, _ = ndimage.label(mask, structure=np.ones((3, 3, 3)))
     voxels = np.argwhere(labels == int(np.argmax(np.bincount(labels.ravel())[1:])) + 1)
     spacing = np.linalg.norm(affine[:3, :3], axis=0)
     _, way = walk(voxels * spacing, spacing)
-    line = voxels[way] @ affine[:3, :3].T + affine[:3, 3]
-    gaps = []
-    for tip, inner in ((line[0], line[: len(line) // 2]), (line[-1], line[len(line) // 2 :])):
-        near = inner[np.linalg.norm(inner - tip, axis=1) < 10]
-        out = tip - near.mean(0)
-        out /= np.linalg.norm(out) + 1e-9
-        close = vertices[np.linalg.norm(vertices - tip, axis=1) < 30]
-        gaps.append(float(((tip - close) @ out).min()) if len(close) else 30.0)
-    return max(0.0, *gaps)
+    tips = voxels[way[[0, -1]]] @ affine[:3, :3].T + affine[:3, 3]
+    return float(cKDTree(vertices).query(tips)[0].max())
 
 
 def smoothest(

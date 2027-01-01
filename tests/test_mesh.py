@@ -566,6 +566,61 @@ def test_end_gap_measures_a_surface_that_stops_short() -> None:
     assert mesh.end_gap(mask, FLIPPED, points) == pytest.approx(0, abs=0.6)
     short = points[points[:, 2] <= top - 9]
     assert mesh.end_gap(mask, FLIPPED, short) == pytest.approx(9, abs=1.0)
+    bottom = points[points[:, 2] >= points[:, 2].min() + 9]
+    assert mesh.end_gap(mask, FLIPPED, bottom) == pytest.approx(9, abs=1.0)
+
+
+def test_end_gap_sees_a_lost_tip_beside_a_bend() -> None:
+    mask = box((40, 12, 60), (4, 4, 5), (8, 8, 55)) | box((40, 12, 60), (4, 4, 51), (14, 8, 55))
+    points = np.argwhere(mask) @ FLIPPED[:3, :3].T  # the far end is a short hook
+    short = points[np.abs(points[:, 0]) <= np.abs(points[:, 0]).max() - 7]
+    assert mesh.end_gap(mask, FLIPPED, short) > 6
+
+
+def test_a_short_rib_warns_and_its_gap_to_the_whole_mask_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    mask = box((12, 12, 60), (4, 4, 5), (8, 8, 55))
+    (tmp_path / "seg").mkdir()
+    for label in ("rib_left_5", "rib_right_5"):
+        save(tmp_path / "seg" / f"{label}.nii.gz", mask)
+    whole = np.argwhere(mask) @ FLIPPED[:3, :3].T + FLIPPED[:3, 3]
+    near = whole[whole[:, 2] <= whole[:, 2].max() - 9]
+    surfaces = iter([near, whole])  # the left rib's surface stops short, the right one's does not
+    measured = mesh.end_gap
+
+    def trim(mask: Mask, *_: object) -> tuple[Mask, float]:
+        cut = mask.copy()
+        cut[:, :, 46:] = False  # the trimming itself took the end off
+        return cut, 0.0
+
+    def gap(mask: Mask, affine: FloatArray, _: FloatArray) -> float:
+        return measured(mask, affine, next(surfaces))
+
+    monkeypatch.setattr(mesh, "trim_knobs", trim)
+    monkeypatch.setattr(mesh, "end_gap", gap)
+    manifest = run_main(tmp_path, monkeypatch, {})
+    gaps = [n["end_gap_mm"] for n in manifest["nodes"] if "end_gap_mm" in n]
+    assert gaps == [pytest.approx(9, abs=1.0), pytest.approx(0, abs=0.1)]
+    warnings = capsys.readouterr().err
+    assert "rib_left_5: its surface stops" in warnings and "rib_right_5" not in warnings
+
+
+def test_the_walk_does_not_jump_a_gap_along_a_short_axis() -> None:
+    spacing = np.array([1.0, 1.0, 4.0])  # a slice is farther than three voxels in it
+    line = np.array([[x, 0, 0] for x in (*range(10), *range(12, 20))]) * spacing
+    along, way = mesh.walk(line, spacing)
+    assert np.isinf(along).sum() in (8, 10)
+    assert len(way) in (8, 10)
+
+
+def test_the_walk_runs_between_the_ends_of_a_bone_that_folds_back() -> None:
+    bar = [(x, 0, 0) for x in range(41)]
+    hooks = [(0, 1, 0), (0, 2, 0), (40, 1, 0), (40, 2, 0)]
+    folds = [(x, 3, 0) for x in (*range(11), *range(30, 41))]  # ends at x = 10 and 30
+    voxels = np.array([*bar, *hooks, *folds], dtype=np.float64)
+    _, way = mesh.walk(voxels, np.ones(3))
+    assert {tuple(voxels[i]) for i in way[[0, -1]]} == {(10, 3, 0), (30, 3, 0)}
 
 
 def test_straightening_turns_a_step_between_slices_into_a_bend() -> None:
