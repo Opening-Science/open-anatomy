@@ -12,6 +12,8 @@ Inputs (after `--`), the same as assemble.py's:
   --body <glb>        a rigged ANNY body from scripts/bake_anny.py
   --ct <glb>          the CT structures from mesh.py --set reference
   --outline <glb>     the CT's trunk outline from the same run (measured, never exported)
+  [--landmarks <glb>] the femurs and humeri the scan cut, from the same run, for
+                      their joint centres (measured, never exported)
   --out <glb>         ANNY's skin and skeleton in the CT's pose, plus the CT nodes
   --report <json>     how far each joint was and is from the CT's, and notes
   [--render-dir <dir> --render-name <stem>]   front, three-quarter and trunk renders
@@ -39,9 +41,9 @@ Steps:
    an ANNY bone as assemble.py does, without moving it.
 
 A femur or humerus the scan missed gives no joint: that side takes the other
-side's, mirrored, and the report says so. Elbows, hands, knees and ankles are not
-posed: their bones are not in the CT's meshes. A bone's head that the scan cuts
-cannot be told from the mesh, and would put its joint in the wrong place.
+side's, mirrored, and the report says so. mesh.py leaves out a bone whose head the
+scan cut, since it would put its joint in the wrong place. Elbows, hands, knees and ankles are not
+posed: their bones are not in the CT's meshes.
 The CT was taken lying down, so the pose is a lying person's. No randomness; the
 same inputs give the same file.
 """
@@ -69,6 +71,7 @@ from assemble import (  # noqa: E402
     export_body,
     femoral_head,
     humeral_head,
+    import_landmarks,
     import_parts,
     inside_share,
     joint,
@@ -254,7 +257,7 @@ def rest_here(armature: bpy.types.Object, skin: bpy.types.Object) -> None:
 
 
 def fit(
-    body_path: str, ct_path: str, outline_path: str, out: str
+    body_path: str, ct_path: str, outline_path: str, out: str, landmarks_path: str | None = None
 ) -> tuple[dict, bpy.types.Object, list]:
     """Fits the body, writes it to `out`, and gives the report, the skin and the CT nodes."""
     credit = credit_line(ct_path, body_path)
@@ -262,6 +265,8 @@ def fit(
     armature, skin, ct, outline = import_parts(body_path, ct_path, outline_path)
     bpy.context.view_layer.update()
     bones = {o.name: coords(o) for o in ct}
+    if landmarks_path:
+        bones |= import_landmarks(landmarks_path)
     trunk = coords(outline)
     bpy.data.objects.remove(outline)  # measured only; never exported or rendered
     targets, notes = ct_joints(bones)
@@ -374,13 +379,13 @@ def fit(
 def main() -> int:
     args = script_args()
     body_path, ct_path = option(args, "--body"), option(args, "--ct")
-    outline_path = option(args, "--outline")
+    outline_path, landmarks_path = option(args, "--outline"), option(args, "--landmarks")
     out, report_path = option(args, "--out"), option(args, "--report")
     if not (body_path and ct_path and outline_path and out and report_path):
         sys.stderr.write("fit_body.py needs --body, --ct, --outline, --out and --report.\n")
         return 2
     try:
-        report, skin, ct = fit(body_path, ct_path, outline_path, out)
+        report, skin, ct = fit(body_path, ct_path, outline_path, out, landmarks_path)
     except (Unfit, ValueError) as problem:  # section() raises ValueError on a sparse outline
         sys.stderr.write(f"{Path(ct_path).name} cannot be fitted: {problem}.\n")
         return 1
@@ -489,8 +494,11 @@ def in_check_ct(point: np.ndarray) -> np.ndarray:
     return CHECK_SCALE * np.asarray(point, float) @ turn.T + CHECK_SHIFT
 
 
-def check_ct(path: str, outline: str, without: tuple[str, ...] = ()) -> tuple[Joints, Joints]:
+def check_ct(
+    path: str, outline: str, without: tuple[str, ...] = (), landmarks: str | None = None
+) -> tuple[Joints, Joints]:
     """Writes the synthetic CT and its outline; gives its true joints and humeri.
+    With landmarks, the femurs and humeri go into that file instead.
 
     Its owner is ANNY 8% larger and turned by 4 degrees, with narrower hips, one
     shoulder up and one down, a bent spine, and arms that hang more steeply."""
@@ -550,7 +558,10 @@ def check_ct(path: str, outline: str, without: tuple[str, ...] = ()) -> tuple[Jo
     add(SACRUM, ball(on_spine(0.945), 0.03))
     for k, term in enumerate(reversed(VERTEBRAE)):
         add(term, ball(on_spine(0.98 + 0.026 * k), 0.01))
-    export_body(nodes, path, "A synthetic CT, licensed CC BY 4.0")
+    limbs = [o for o in nodes if landmarks and o.name in (*FEMUR, *HUMERUS)]
+    export_body([o for o in nodes if o not in limbs], path, "A synthetic CT, licensed CC BY 4.0")
+    if landmarks:
+        export_body(limbs, landmarks, "A synthetic CT, licensed CC BY 4.0")
     heights = np.arange(0.85, 1.56, 0.01)
     centres = np.array([in_check_ct(np.array([0.0, 0.0, h])) for h in heights])
     tube = check_tube("outline", centres, np.tile([0.15, 0.10], (len(heights), 1)) * CHECK_SCALE)
@@ -650,6 +661,17 @@ def self_check() -> int:
         credit = glb_asset(out).get("copyright", "")
         if "A synthetic body" not in credit or "A synthetic CT" not in credit:
             failures.append(f"the output's credit is {credit!r}")
+
+        # Femurs and humeri the scan cut: the same joints, and no such node in the output.
+        marks = str(Path(folder) / "landmarks.glb")
+        check_ct(ct, outline, landmarks=marks)
+        cut, _, _ = fit(body, ct, outline, out, marks)
+        if cut["posedArms"] != ["L", "R"] or cut["notes"]:
+            failures.append(f"with landmarks: {cut['posedArms']}, notes: {cut['notes']}")
+        for name, miss in cut["jointResidualM"].items():
+            expect(f"{name}'s distance with landmarks", miss["after"], 0, 0.001)
+        if left := sorted({*FEMUR, *HUMERUS} & set(written(out)[0])):
+            failures.append(f"landmark bones in the output: {left}")
 
         # A humerus the scan missed: its joint is the other side's, mirrored.
         check_ct(ct, outline, without=("FMA_23130",))

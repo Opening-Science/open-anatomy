@@ -5,29 +5,35 @@ structure, named by its UBERON ID, plus a manifest.
   python scripts/mesh.py --case s1086 [--seg-dir <dir>] [--out-dir <dir>]
       [--max-triangles 40000]
 
-For each structure: crop the mask, extract a closed surface with discrete
-flying edges and smooth it (windowed sinc, VTK), keep the largest connected
-piece, decimate it to at most --max-triangles (organs) or --max-bone-triangles
-(bones) while it stays closed, and orient the normals outward. The share of
-the volume in the other pieces goes into the manifest, and above
-MAX_DROPPED_SHARE the run stops for an organ: an organ in two pieces is a
-segmentation problem, not noise. Coordinates go from the CT's RAS millimetres
-to glTF metres (+Y up, +Z anterior, +X the body's left), and the whole set is
-moved so its bounding box is centred on the origin.
+For each structure: crop the mask, upsample it 2x, blur it and contour it at
+the level that keeps the mask's voxel volume, smooth lightly, keep the
+largest connected piece, decimate it to at most --max-triangles (organs) or
+--max-bone-triangles (bones) while it stays closed, and orient the normals
+outward. Coordinates go from the CT's RAS millimetres to glTF metres (+Y up,
++Z anterior, +X the body's left), and the whole set is moved so its bounding
+box is centred on the origin. If a blur separates a part from the rest, a
+lighter one is tried. The share of a structure outside its largest piece (stray
+voxels, a rib's trimmed knobs, a part no blur could keep attached) goes
+into the manifest as dropped_share; above MAX_DROPPED_SHARE an organ stops the
+run (an organ in two pieces is a segmentation problem, not noise), while a bone
+only warns.
 
 --set organs (the default) needs every organ; --set reference adds the trunk
-skeleton and lists, rather than meshes, a bone the scan misses or cuts (the
-femurs and humeri may be cut). An organ that is empty, cut by the scan or
-split always stops the run; a bone in pieces only warns. With body_trunc.nii.gz in the masks it also
+skeleton and lists, rather than meshes, a bone the scan misses or cuts; a cut
+rib or shoulder girdle bone takes its pair or the whole girdle with it. The CT
+(--ct) shows where the scan ends. A femur or humerus left out whose head is
+whole goes into <case>.landmarks.glb, for its joint centre only; assemble.py
+and fit_body.py measure it and never export it. An organ that is absent or cut
+by the scan stops the run. With body_trunc.nii.gz in the masks it also
 writes <case>.outline.glb, the trunk outline in the same frame, which
 assemble.py measures and never releases.
 
 Writes data/work/<case>/<case>.<set>.glb and <case>.<set>.manifest.json with each node's
 UBERON ID, system, licence, triangle count, volume and dropped share, and the
-GLB's SHA-256. The GLB's asset.copyright and asset.extras credit the source
+GLB's SHA-256. Every GLB's asset.copyright and asset.extras credit the source
 dataset's creator, DOI and case, so a GLB copied on its own keeps its
-attribution.
-It stops if any surface is open, non-manifold or inside out. VTK runs on
+attribution. It stops if any surface is open, non-manifold or inside out, or if its volume
+is more than 5% off the mask's voxel volume. VTK runs on
 one thread so the same masks give the same bytes.
 """
 
@@ -46,6 +52,7 @@ os.environ.setdefault("VTK_SMP_BACKEND_IN_USE", "Sequential")
 import nibabel as nib  # noqa: E402
 import numpy as np  # noqa: E402
 import vtk  # noqa: E402
+from scipy import ndimage  # noqa: E402
 from vtkmodules.util.numpy_support import numpy_to_vtk, vtk_to_numpy  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,15 +61,29 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from blender import refuse_real_scans  # noqa: E402
 from structures import SETS, Structure, node_name  # noqa: E402
 
-# RAS millimetres to glTF metres: X = -R (the body's left), Y = S, Z = A.
+MIN_ML = 0.3  # a mask smaller than this is a stray label, not a bone (volume, not voxels)
+PADDING_HU = -1020  # at or below: a scanner's fill beyond what it scanned, never tissue
+LEVEL_STEPS = 12
+SLICE_SMOOTHED = ("sternum", "rib_", "vertebrae_", "sacrum")
+SLICE_BLURS = ((0.5, 1.5), (0.5, 1.0), (0.25, 0.5))  # (in-plane, along slices), source voxels
+STERNUM_BLURS = ((1.0, 3.0), (0.75, 2.0), (0.5, 1.5))  # its ripples span several slices
+KNOB_MAX_ML = 1.0  # a lump the opening separates from a rib is taken off below this volume
+RIB_BIN_MM = 3.0
+RIB_SMOOTH_MM = 9.0
+PAD = 2  # empty voxels around a crop, so the surface closes
+UPSAMPLE = 2
+BLUR_VOXELS = (1.0, 0.5, 0.25)  # Gaussian sigmas to try, in source voxels
+BLUR_TOLERANCE = 0.02  # a blur is kept if the surface's volume is this close
+MAX_VOLUME_DRIFT = 0.05  # a mesh may differ from its voxel volume by this share
 # Limb bones run out of a trunk scan by design; their joint ends are what count.
-CUT_ALLOWED = {"femur_left", "femur_right", "humerus_left", "humerus_right"}
+LANDMARK_BONES = {"femur_left", "femur_right", "humerus_left", "humerus_right"}
 OUTLINE = Structure("body_trunc", "outline", "trunk outline", "outline", (0.8, 0.8, 0.8))
+# RAS millimetres to glTF metres: X = -R (the body's left), Y = S, Z = A.
 RAS_TO_GLTF = np.array([[-1, 0, 0], [0, 0, 1], [0, 1, 0]], dtype=np.float64) * 0.001
 SOURCE_LICENCE = "CC-BY-4.0"
 SOURCES = json.loads((ROOT / "sources.json").read_text())
-# Pieces other than the largest may hold at most this share of a structure's
-# volume: stray voxels are dropped, a split organ stops the run.
+# Pieces other than the largest may hold at most this share of a single
+# structure's voxels: stray voxels are dropped, a split organ stops the run.
 MAX_DROPPED_SHARE = 0.02
 
 
@@ -98,70 +119,347 @@ def decimate(poly: vtk.vtkPolyData, max_triangles: int) -> vtk.vtkPolyData:
     return poly
 
 
-def cut_by_scan(path: Path) -> bool:
-    """True if the mask is empty or touches the scan's first or last axial slice."""
-    data = np.asanyarray(nib.Nifti1Image.from_filename(path).dataobj) > 0
-    if not data.any():
-        return True
-    k = np.flatnonzero(data.any((0, 1)))
-    return bool(k[0] == 0 or k[-1] == data.shape[2] - 1)
-
-
-def enclosed_volume(poly: vtk.vtkPolyData) -> float:
-    """Volume enclosed by a closed surface, in its own units cubed."""
-    return abs(signed_volume(vtk_to_numpy(poly.GetPoints().GetData()), triangles_of(poly)))
-
-
-def surface(path: Path, max_triangles: int) -> tuple[np.ndarray, np.ndarray, float]:
-    """Returns (vertices in RAS mm, triangles, dropped share) for the mask at path.
-
-    The dropped share is the part of the smoothed surface's volume that lies
-    in pieces other than the largest one, which is the only one kept.
-    """
-    image = nib.Nifti1Image.from_filename(path)
-    data = np.asanyarray(image.dataobj) > 0
-    if not data.any():
-        raise ValueError(f"{path.name} is empty")
+def affine_of(image: nib.Nifti1Image) -> np.ndarray:
+    """The image's voxel-to-RAS affine. A mask without one cannot be placed."""
     affine = image.affine
     if affine is None:
-        raise ValueError(f"{path.name} has no affine")
-    lo = np.maximum(np.argwhere(data).min(0) - 2, 0)
-    hi = np.argwhere(data).max(0) + 3
-    crop = np.pad(data[lo[0] : hi[0], lo[1] : hi[1], lo[2] : hi[2]], 1).astype(np.uint8)
+        raise ValueError("the image has no affine")
+    return affine
 
-    spacing = np.linalg.norm(affine[:3, :3], axis=0)
-    vtk_image = vtk.vtkImageData()
-    vtk_image.SetDimensions(*crop.shape)
-    vtk_image.SetSpacing(*spacing)
-    scalars = numpy_to_vtk(crop.ravel(order="F"), deep=True)
-    vtk_image.GetPointData().SetScalars(scalars)
 
-    # Surface nets leaves open edges where voxels touch only diagonally;
-    # discrete flying edges gives a closed surface, then windowed sinc smooths it.
-    edges = vtk.vtkDiscreteFlyingEdges3D()
-    edges.SetInputData(vtk_image)
-    edges.SetValue(0, 1)
+def scan_outside(ct_path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """The part of a CT volume that was never scanned: the constant fill a
+    scanner writes beyond its field of view (a circle in-plane, a slanted edge
+    from a tilted gantry, empty end slices). Voxels at or below PADDING_HU
+    (never tissue; air is about -1000 HU with noise) in regions that survive a
+    small opening and join the volume's border, grown back through the fill
+    so the thin end of a gantry wedge stays outside too. Returns the mask and
+    the CT's affine, so masks can be checked against the same grid."""
+    image = nib.Nifti1Image.from_filename(ct_path)
+    fill = np.asanyarray(image.dataobj) <= PADDING_HU
+    pad = ndimage.binary_opening(fill, structure=np.ones((3, 3, 3), dtype=bool))
+    labels, _ = ndimage.label(pad)
+    border = np.concatenate([
+        labels[0].ravel(), labels[-1].ravel(), labels[:, 0].ravel(), labels[:, -1].ravel(),
+        labels[:, :, 0].ravel(), labels[:, :, -1].ravel(),
+    ])  # fmt: skip
+    kept = np.isin(labels, np.setdiff1d(np.unique(border), [0]))
+    return ndimage.binary_propagation(kept, mask=fill), affine_of(image)
+
+
+def cut_reason(path: Path, outside: tuple[np.ndarray, np.ndarray] | None = None) -> str | None:
+    """Why a mask cannot be a whole structure, or None if it is whole.
+
+    Smaller than MIN_ML (measured with the voxel size from the affine, so the
+    limit is the same at 0.8 mm and 1.5 mm), touching any face of the volume
+    (the first or last slice, or the in-plane border), or touching the part of
+    the volume that was never scanned (outside, from scan_outside): the scan
+    cut it. A mask on another grid than the CT's raises ValueError.
+    """
+    if not path.exists():
+        return "not segmented"
+    image = nib.Nifti1Image.from_filename(path)
+    data = np.asanyarray(image.dataobj) > 0
+    if data.sum() * abs(np.linalg.det(affine_of(image)[:3, :3])) / 1000 < MIN_ML:
+        return "absent or a stray label"
+    for axis in range(3):
+        k = np.flatnonzero(data.any(tuple(a for a in range(3) if a != axis)))
+        if k[0] == 0 or k[-1] == data.shape[axis] - 1:
+            return f"cut by the scan's edge (axis {axis})"
+    if outside is not None and (ndimage.binary_dilation(data) & on_grid(image, outside)).any():
+        return "cut by the scan's edge (unscanned padding)"
+    return None
+
+
+def on_grid(image: nib.Nifti1Image, outside: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+    """The unscanned padding, after checking the mask lies on the CT's own grid."""
+    pad, affine = outside
+    if image.shape != pad.shape or not np.allclose(affine_of(image), affine, atol=1e-3):
+        raise ValueError(f"{image.get_filename()} is not on the CT's grid")
+    return pad
+
+
+def cut_faces(path: Path, outside: tuple[np.ndarray, np.ndarray] | None = None) -> set[str]:
+    """The sides of the body where the scan cuts a mask: "S" or "I" (its top
+    or bottom slice), "L", "R", "A" or "P" (the in-plane border), named by the
+    direction each face of the volume points in RAS. Where the mask meets
+    unscanned padding (outside), the side is the direction from the mask's
+    centre to where it meets it."""
+    image = nib.Nifti1Image.from_filename(path)
+    data = np.asanyarray(image.dataobj) > 0
+    faces = set()
+    for axis in range(3):
+        k = np.flatnonzero(data.any(tuple(a for a in range(3) if a != axis)))
+        if len(k) == 0:
+            continue
+        column = affine_of(image)[:3, axis]
+        ras = int(np.argmax(np.abs(column)))
+        up, down = "RAS"[ras], "LPI"[ras]  # the RAS axis's positive and negative ends
+        high, low = (up, down) if column[ras] > 0 else (down, up)
+        if k[0] == 0:
+            faces.add(low)
+        if k[-1] == data.shape[axis] - 1:
+            faces.add(high)
+    if outside is not None:
+        contact = np.argwhere(ndimage.binary_dilation(data) & on_grid(image, outside))
+        if len(contact):
+            towards = affine_of(image)[:3, :3] @ (contact.mean(0) - np.argwhere(data).mean(0))
+            ras = int(np.argmax(np.abs(towards)))
+            faces.add("RAS"[ras] if towards[ras] > 0 else "LPI"[ras])
+    return faces
+
+
+def trim_knobs(mask: np.ndarray, voxel_ml: float) -> tuple[np.ndarray, float]:
+    """Takes off lumps joined to a rib only by a thin neck: an opening (one
+    voxel, 6-connected) separates them, the largest piece is grown back, and
+    what is left over in pieces under KNOB_MAX_ML goes. Larger left-over
+    pieces are thin parts of the rib itself and stay. Returns the mask and
+    the volume taken off in ml."""
+    six = ndimage.generate_binary_structure(3, 1)
+    opened = ndimage.binary_opening(mask, structure=six)
+    labels, count = ndimage.label(opened, structure=np.ones((3, 3, 3)))
+    if count == 0:
+        return mask, 0.0
+    main = labels == int(np.argmax(np.bincount(labels.ravel())[1:])) + 1
+    body = ndimage.binary_dilation(main, structure=six) & mask
+    rest, _ = ndimage.label(mask & ~body, structure=np.ones((3, 3, 3)))
+    sizes = np.bincount(rest.ravel())[1:]
+    small = np.flatnonzero(sizes * voxel_ml < KNOB_MAX_ML) + 1
+    trimmed = mask & ~np.isin(rest, small)
+    return trimmed, float((mask.sum() - trimmed.sum()) * voxel_ml)
+
+
+def reference_rules(reasons: dict[str, str | None]) -> dict[str, str | None]:
+    """The drop rules of a reference body, applied to each label's cut_reason.
+
+    A shoulder girdle with any bone cut is dropped on both sides, arm
+    included, so a reference body is symmetric and nothing floats. Paired
+    ribs go together: a rib whose partner is cut or missing is dropped too.
+    Returns a new mapping; every dropped label has its reason.
+    """
+    reasons = dict(reasons)
+    girdle = [f"{b}_{side}" for b in ("clavicula", "scapula", "humerus")
+              for side in ("left", "right")]  # fmt: skip
+    cut = [g for g in girdle if reasons.get(g)]
+    if cut:
+        for g in girdle:
+            reasons[g] = reasons.get(g) or f"shoulder girdle dropped: {', '.join(cut)} cut"
+    for k in range(1, 13):
+        pair = (f"rib_left_{k}", f"rib_right_{k}")
+        for a, b in (pair, pair[::-1]):
+            if reasons.get(a) and not reasons.get(b):
+                reasons[b] = f"its pair {a} is missing"
+    return reasons
+
+
+def landmark_ok(label: str, reason: str, faces: set[str]) -> bool:
+    """Whether a dropped femur or humerus can still give its joint centre: it
+    is in the scan, and the scan cuts it only at its far (inferior) end, so
+    its head is whole."""
+    if label not in LANDMARK_BONES or reason.startswith(("absent", "not segmented")):
+        return False
+    if not reason.startswith("cut by"):
+        return True  # dropped by a rule (its girdle), not cut: the bone is whole
+    return faces == {"I"}
+
+
+def contour(image: vtk.vtkImageData, level: float) -> vtk.vtkFlyingEdges3D:
+    edges = vtk.vtkFlyingEdges3D()
+    edges.SetInputData(image)
+    edges.SetValue(0, level)
     edges.ComputeNormalsOff()
-    edges.ComputeGradientsOff()
+    edges.Update()
+    return edges
+
+
+def finished(image: vtk.vtkImageData, level: float) -> tuple[vtk.vtkPolyData, float]:
+    """Contour at level, smooth (windowed sinc), keep the largest piece. Also gives the
+    share of the whole surface's volume that lies in the other pieces. An inner wall
+    round a hollow is no piece: it is left out and not counted."""
+    edges = contour(image, level)  # kept referenced: VTK must not lose it mid-pipeline
     smooth = vtk.vtkWindowedSincPolyDataFilter()
     smooth.SetInputConnection(edges.GetOutputPort())
     smooth.SetNumberOfIterations(30)
-    smooth.SetPassBand(0.01)
+    smooth.SetPassBand(0.02)
     smooth.NormalizeCoordinatesOn()
     smooth.BoundarySmoothingOff()
     smooth.FeatureEdgeSmoothingOff()
     smooth.NonManifoldSmoothingOn()
-
-    largest = vtk.vtkPolyDataConnectivityFilter()
-    largest.SetInputConnection(smooth.GetOutputPort())
-    largest.SetExtractionModeToLargestRegion()
+    regions = vtk.vtkPolyDataConnectivityFilter()
+    regions.SetInputConnection(smooth.GetOutputPort())
+    regions.SetExtractionModeToAllRegions()
+    regions.ColorRegionsOn()
+    regions.Update()
+    every = regions.GetOutput()
+    if every.GetNumberOfCells() == 0:
+        return every, 0.0
+    points = vtk_to_numpy(every.GetPoints().GetData()).astype(np.float64)
+    triangles = triangles_of(every)
+    a, b, c = (points[triangles[:, i]] - points[0] for i in range(3))
+    region = vtk_to_numpy(every.GetPointData().GetArray("RegionId"))[triangles[:, 0]]
+    volumes = np.bincount(region, np.einsum("ij,ij->i", a, np.cross(b, c)) / 6)
+    largest = int(np.argmax(np.abs(volumes)))
+    solid = volumes * np.sign(volumes[largest])  # an inner wall is wound the other way
+    cut = 1 - float(solid[largest] / solid[solid > 0].sum())
+    regions.SetExtractionModeToSpecifiedRegions()
+    regions.InitializeSpecifiedRegionList()
+    regions.AddSpecifiedRegion(largest)
     clean = vtk.vtkCleanPolyData()
-    clean.SetInputConnection(largest.GetOutputPort())
+    clean.SetInputConnection(regions.GetOutputPort())
     clean.Update()
-    poly = clean.GetOutput()
-    smooth.Update()
-    whole = enclosed_volume(smooth.GetOutput())
-    dropped = 1 - enclosed_volume(poly) / whole if whole else 0.0
+    result = vtk.vtkPolyData()
+    result.DeepCopy(clean.GetOutput())
+    return result, cut
+
+
+def enclosed_volume(poly: vtk.vtkPolyData) -> float:
+    triangulate = vtk.vtkTriangleFilter()
+    triangulate.SetInputData(poly)
+    mass = vtk.vtkMassProperties()
+    mass.SetInputConnection(triangulate.GetOutputPort())
+    mass.Update()
+    return mass.GetVolume()
+
+
+def straighten(fine: np.ndarray, voxels_mm: np.ndarray, spacing: np.ndarray) -> np.ndarray:
+    """Removes steps along a long, thin bone (a rib) from its upsampled mask.
+
+    The centreline is found by walking the mask's voxels from one end (graph
+    distance over 26 neighbours) and averaging them in RIB_BIN_MM bins, then
+    smoothed along its length (Gaussian, RIB_SMOOTH_MM). The mask is warped by
+    that smoothing's shift, interpolated along the walk distance of each fine
+    sample's nearest voxel, before it is blurred and contoured, so a sideways
+    step between scan slices (often breathing) becomes a gentle bend and the
+    surface is never sheared.
+    """
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import dijkstra
+    from scipy.spatial import cKDTree
+
+    tree = cKDTree(voxels_mm)
+    reach = float(np.sqrt(3) * spacing.max()) + 1e-3  # the 26-neighbourhood
+    pairs = tree.query_pairs(r=reach, output_type="ndarray")
+    if len(pairs) == 0:
+        return fine
+    lengths = np.linalg.norm(voxels_mm[pairs[:, 0]] - voxels_mm[pairs[:, 1]], axis=1)
+    n = len(voxels_mm)
+    graph = coo_matrix((lengths, (pairs[:, 0], pairs[:, 1])), shape=(n, n)).tocsr()
+    end = int(np.argmax(np.linalg.norm(voxels_mm - voxels_mm.mean(0), axis=1)))
+    along = dijkstra(graph, directed=False, indices=end)
+    reached = np.isfinite(along)
+    bins = (along[reached] // RIB_BIN_MM).astype(int)
+    count = np.bincount(bins)
+    used = count > 0
+    raw = np.stack([np.bincount(bins, voxels_mm[reached][:, d]) for d in range(3)], 1)
+    raw = raw[used] / count[used, None]
+    if len(raw) < 4:
+        return fine
+    shift = ndimage.gaussian_filter1d(raw, RIB_SMOOTH_MM / RIB_BIN_MM, axis=0, mode="nearest") - raw
+    stations = (np.flatnonzero(used) + 0.5) * RIB_BIN_MM
+
+    # Fine sample j sits at source index (j + 0.5) / UPSAMPLE - 0.5, i.e. in mm:
+    grid = np.indices(fine.shape).reshape(3, -1).T
+    mm = ((grid + 0.5) / UPSAMPLE - 0.5) * spacing
+    nearest = tree.query(mm)[1]
+    t = np.where(reached[nearest], along[nearest], stations[-1])
+    move = np.stack([np.interp(t, stations, shift[:, d]) for d in range(3)], 1)
+    # A sample at x takes the value from x - move: the shape moves by +move.
+    source = (mm - move) / spacing
+    source = (source + 0.5) * UPSAMPLE - 0.5
+    warped = ndimage.map_coordinates(fine, source.T, order=1, mode="constant")
+    return warped.reshape(fine.shape).astype(np.float32)
+
+
+def smoothest(
+    fine: np.ndarray, spacing: np.ndarray, blur, target: float
+) -> tuple[vtk.vtkPolyData, float]:
+    """The finished surface of the upsampled mask blurred by `blur` source voxels
+    (one value, or one per axis), at the contour level where all its pieces together
+    hold the target volume (bisection). Only the largest is returned, with the share
+    of the volume in the others: it is never blown up to make up for them."""
+    field = ndimage.gaussian_filter(fine, np.asarray(blur, dtype=float) * UPSAMPLE)
+    image = vtk.vtkImageData()
+    image.SetDimensions(*field.shape)
+    image.SetSpacing(*(spacing / UPSAMPLE))
+    image.SetOrigin(*(-spacing * (UPSAMPLE - 1) / (2 * UPSAMPLE)))
+    image.GetPointData().SetScalars(numpy_to_vtk(field.ravel(order="F"), deep=True))
+    # The level is chosen on the finished surface (contoured and smoothed), so
+    # neither the blur nor the smoothing moves its volume.
+    low, high = 0.05, 0.95
+    for _ in range(LEVEL_STEPS):
+        level = (low + high) / 2
+        poly, cut = finished(image, level)
+        if enclosed_volume(poly) / (1 - cut) > target:
+            low = level
+        else:
+            high = level
+    return finished(image, (low + high) / 2)
+
+
+def surface(
+    path: Path,
+    max_triangles: int,
+    along_slices: bool = False,
+    centreline: bool = False,
+    mask: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, float, float]:
+    """Returns (vertices in RAS mm, triangles, voxel volume in ml, dropped share).
+
+    The dropped share is the part of the file's mask that the mesh does not
+    hold: what the caller already took off (mask), the pieces beside the
+    largest, and any part the blur separated from it. The voxel volume is that
+    of the part the mesh holds.
+
+    The mask is upsampled 2x and blurred (Gaussian, one source voxel; half or a
+    quarter where a thin, lobed structure would come apart), so the surface
+    follows a smooth field instead of voxel steps. The contour level is
+    then chosen, by bisection, so the surface encloses the mask's own voxel
+    volume: a fixed 0.5 would shrink a thin bone such as a rib by up to 12%.
+    A light windowed-sinc pass (Taubin-like, volume-keeping) removes the rest
+    of the noise.
+    """
+    image = nib.Nifti1Image.from_filename(path)
+    raw = np.asanyarray(image.dataobj) > 0
+    data = raw if mask is None else mask
+    if not data.any():
+        raise ValueError(f"{path.name} is empty")
+    # The volume to keep is that of the largest piece. Stray voxels a segmentation
+    # leaves elsewhere are dropped and do not count.
+    labels, count = ndimage.label(data, structure=np.ones((3, 3, 3)))
+    sizes = np.bincount(labels.ravel())[1:]
+    data = labels == int(sizes.argmax()) + 1  # the contour level must be tuned on what is kept
+    kept = float(sizes.max()) / float(raw.sum())
+    lo = np.maximum(np.argwhere(data).min(0) - 3, 0)
+    hi = np.argwhere(data).max(0) + 4
+    crop = np.pad(data[lo[0] : hi[0], lo[1] : hi[1], lo[2] : hi[2]], PAD).astype(np.float32)
+    spacing = np.linalg.norm(affine_of(image)[:3, :3], axis=0)
+    target = float(data.sum() * np.prod(spacing))
+
+    # grid_mode keeps voxel centres aligned: fine sample j sits at (j + 0.5) / 2 - 0.5.
+    fine = ndimage.zoom(crop, UPSAMPLE, order=1, grid_mode=True, mode="nearest")
+    if along_slices:
+        # Flat and long bones (sternum, ribs, vertebrae) show the segmentation's
+        # slice-to-slice wobble as ripples, so they are blurred more along the
+        # slice axis than in-plane.
+        axis = int(np.argmax(np.abs(affine_of(image)[2, :3])))
+        label = path.name.removesuffix(".nii.gz")
+        ladder = STERNUM_BLURS if label == "sternum" else SLICE_BLURS
+        blurs = [tuple(z if a == axis else xy for a in range(3)) for xy, z in ladder]
+    else:
+        blurs = list(BLUR_VOXELS)
+    if centreline:
+        fine = straighten(fine, np.argwhere(crop > 0) * spacing, spacing)
+    poly, cut = smoothest(fine, spacing, blurs[0], target)
+    for blur in blurs[1:]:
+        volume_kept = abs(enclosed_volume(poly) / (target * (1 - cut)) - 1) <= BLUR_TOLERANCE
+        if volume_kept and cut <= MAX_DROPPED_SHARE:
+            break
+        # A thin, lobed organ (the pancreas) can need a lighter blur, and so can a
+        # thin bridge: a heavy blur breaks it and separates the part beyond.
+        lighter, lighter_cut = smoothest(fine, spacing, blur, target)
+        if lighter_cut <= max(cut, MAX_DROPPED_SHARE):
+            poly, cut = lighter, lighter_cut
+    target *= 1 - cut
 
     if poly.GetNumberOfCells() > max_triangles:
         poly = decimate(poly, max_triangles)
@@ -169,9 +467,9 @@ def surface(path: Path, max_triangles: int) -> tuple[np.ndarray, np.ndarray, flo
     points = vtk_to_numpy(poly.GetPoints().GetData()).astype(np.float64)
     triangles = triangles_of(poly)
     # The padded crop's first voxel sits at the origin.
-    ijk = points / spacing + lo - 1
-    ras = ijk @ affine[:3, :3].T + affine[:3, 3]
-    return ras, triangles.astype(np.uint32), max(dropped, 0.0)
+    ijk = points / spacing + lo - PAD
+    ras = ijk @ affine_of(image)[:3, :3].T + affine_of(image)[:3, 3]
+    return ras, triangles.astype(np.uint32), target / 1000, 1 - kept * (1 - cut)
 
 
 def outward(vertices: np.ndarray, triangles: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -329,10 +627,11 @@ def main() -> None:
     parser.add_argument("--out-dir", type=Path, help="default: data/work/<case>")
     parser.add_argument("--set", choices=SETS, default="organs", help="structures to mesh")
     parser.add_argument("--max-triangles", type=int, default=40000, help="per organ")
-    parser.add_argument("--max-bone-triangles", type=int, default=6000, help="per bone")
+    parser.add_argument("--max-bone-triangles", type=int, default=15000, help="per bone")
     parser.add_argument(
         "--synthetic", action="store_true", help="test masks with no source to credit"
     )
+    parser.add_argument("--ct", type=Path, help="default: data/cases/<case>/ct.nii.gz")
     args = parser.parse_args()
     attribution = (
         {"copyright": "Synthetic test data", "extras": {"case": args.case}}
@@ -343,35 +642,62 @@ def main() -> None:
     work = args.out_dir or ROOT / "data" / "work" / args.case
     seg_dir = args.seg_dir or work / "seg"
     glb = work / f"{args.case}.{args.set}.glb"
-    masks = [
-        seg_dir / f"{label}.nii.gz" for label in (*(s.label for s in SETS[args.set]), "body_trunc")
-    ]
-    refuse_real_scans(work, glb, *masks)
+    labels = [s.label for s in SETS[args.set]]
+    ct_path = args.ct or ROOT / "data" / "cases" / args.case / "ct.nii.gz"
+    masks = [seg_dir / f"{label}.nii.gz" for label in (*labels, "body_trunc")]
+    refuse_real_scans(work, glb, ct_path, *masks)
     work.mkdir(parents=True, exist_ok=True)
-    parts, missing = [], []
+    parts, missing, dropped, landmarks = [], [], [], []
+    reasons, outside = {}, None
+    if args.set == "reference":
+        if not ct_path.exists() and not args.synthetic:
+            sys.exit(f"{ct_path} is missing: the CT is needed to see where the scan ends")
+        outside = scan_outside(ct_path) if ct_path.exists() else None
+        reasons = reference_rules(
+            {label: cut_reason(seg_dir / f"{label}.nii.gz", outside) for label in labels}
+        )
     for s in SETS[args.set]:
         bone = s.system == "skeletal"
         cap = args.max_bone_triangles if bone else args.max_triangles
         path = seg_dir / f"{s.label}.nii.gz"
-        if args.set == "reference" and s.label not in CUT_ALLOWED and cut_by_scan(path):
-            # A bone the scan covers only partly (an upper cervical vertebra) would
-            # be a fragment; it is listed instead. Every organ must be whole.
-            if not bone:
-                sys.exit(
-                    f"{s.label}: empty or cut by the scan in {args.case}; organs must be whole"
-                )
-            missing.append(s.label)
+        reason = reasons.get(s.label)
+        if reason and not bone:
+            sys.exit(f"{s.label}: {reason} in {args.case}; organs must be whole")
+        if reason:
+            # Never exported, never capped. The femurs and humeri are still
+            # meshed into the landmarks file for their joint centres.
+            dropped.append({"label": s.label, "reason": reason})
+            if s.label in LANDMARK_BONES and not reason.startswith(("absent", "not segmented")):
+                faces = cut_faces(path, outside) if reason.startswith("cut by") else set()
+                if landmark_ok(s.label, reason, faces):
+                    landmarks.append(s)
+                else:
+                    # A head cut by the scan would fit a joint to the cut face.
+                    dropped[-1]["landmark"] = f"not used: cut at {''.join(sorted(faces))}"
             continue
+        knobless, trimmed_ml = None, 0.0
+        if s.label.startswith("rib_") and path.exists():
+            image = nib.Nifti1Image.from_filename(path)
+            knobless, trimmed_ml = trim_knobs(
+                np.asanyarray(image.dataobj) > 0,
+                float(abs(np.linalg.det(affine_of(image)[:3, :3]))) / 1000,
+            )
         try:
-            ras, triangles, dropped = surface(path, cap)
+            ras, triangles, voxel_ml, share = surface(
+                path, cap,
+                along_slices=s.label.startswith(SLICE_SMOOTHED),
+                centreline=s.label.startswith("rib_"),
+                mask=knobless if s.label.startswith("rib_") else None,
+            )  # fmt: skip
         except ValueError:
             if not bone:
                 sys.exit(f"{s.label}: the mask is empty in {args.case}; organs must be whole")
             missing.append(s.label)
             continue
-        if dropped > MAX_DROPPED_SHARE:
+        if share > MAX_DROPPED_SHARE:
             message = (
-                f"{s.label}: {dropped:.1%} of its volume is outside its largest piece "
+                f"{s.label}: {share:.1%} of its volume is outside its largest piece"
+                f"{f', {trimmed_ml:.1f} ml of it trimmed as knobs' if trimmed_ml else ''} "
                 f"(at most {MAX_DROPPED_SHARE:.0%} may be dropped from an organ)"
             )
             if not bone:
@@ -382,7 +708,7 @@ def main() -> None:
             print(f"warning: {message}", file=sys.stderr)
         parts.append({
             "structure": s, "vertices": ras @ RAS_TO_GLTF.T, "triangles": triangles,
-            "dropped": dropped,
+            "voxel_ml": voxel_ml, "trimmed_ml": round(trimmed_ml, 2), "dropped_share": share,
         })  # fmt: skip
 
     everything = np.vstack([p["vertices"] for p in parts])
@@ -393,19 +719,27 @@ def main() -> None:
         name = p["structure"].label
         if open_edges(p["triangles"]):
             sys.exit(f"{name}: the surface is not closed and manifold")
+        if signed_volume(p["vertices"], p["triangles"]) < 0:
+            # VTK's auto-orientation can miss on a ragged fragment; a closed
+            # surface with negative volume is simply wound the other way round.
+            p["triangles"], p["normals"] = p["triangles"][:, ::-1].copy(), -p["normals"]
         if signed_volume(p["vertices"], p["triangles"]) <= 0:
             sys.exit(f"{name}: the normals point inward")
+        p["drift"] = signed_volume(p["vertices"], p["triangles"]) * 1e6 / p["voxel_ml"] - 1
+        if abs(p["drift"]) > MAX_VOLUME_DRIFT:
+            sys.exit(f"{name}: the mesh's volume is {p['drift']:+.1%} off its voxel volume")
 
     write_glb(glb, parts, attribution)
     outline_path = seg_dir / "body_trunc.nii.gz"
     if args.set == "reference" and outline_path.exists():
         # The trunk outline, in the same frame, for assemble.py to measure. It is
         # the outer surface of a person's trunk, so it is never released.
-        ras, triangles, _ = surface(outline_path, args.max_triangles)
+        ras, triangles, _, _ = surface(outline_path, args.max_triangles)
         vertices = (ras @ RAS_TO_GLTF.T - centre).astype(np.float32)
         triangles, normals = outward(vertices, triangles)
         outline = {"structure": OUTLINE, "vertices": vertices, "triangles": triangles}
-        write_glb(work / f"{args.case}.outline.glb", [{**outline, "normals": normals}], attribution)
+        outline["normals"] = normals
+        write_glb(work / f"{args.case}.outline.glb", [outline], attribution)
     manifest = {
         "case": args.case,
         "set": args.set,
@@ -425,12 +759,34 @@ def main() -> None:
                 "licence": SOURCE_LICENCE,
                 "triangles": int(len(p["triangles"])),
                 "volume_ml": round(signed_volume(p["vertices"], p["triangles"]) * 1e6, 1),
-                "dropped_share": round(p["dropped"], 4),
+                "voxel_volume_ml": round(p["voxel_ml"], 1),
+                "volume_drift": round(p["drift"], 4),
+                **({"knobs_trimmed_ml": p["trimmed_ml"]} if p.get("trimmed_ml") else {}),
+                **({"dropped_share": round(p["dropped_share"], 4)} if "dropped_share" in p else {}),
             }
             for p in parts
         ],
     }
     manifest["missing"] = missing
+    manifest["dropped"] = dropped
+    landmarks_path = work / f"{args.case}.landmarks.glb"
+    landmarks_path.unlink(missing_ok=True)  # an earlier run's would be measured for this one
+    if landmarks:
+        # Cut bones, measured for their joint centres (femoral and humeral
+        # heads) and never released, like the trunk outline.
+        marks = []
+        for s in landmarks:
+            ras, triangles, _, share = surface(
+                seg_dir / f"{s.label}.nii.gz", args.max_bone_triangles
+            )
+            if share > MAX_DROPPED_SHARE:
+                print(f"warning: {s.label}, a landmark: {share:.1%} of its volume is outside "
+                      "its largest piece", file=sys.stderr)  # fmt: skip
+            vertices = (ras @ RAS_TO_GLTF.T - centre).astype(np.float32)
+            triangles, normals = outward(vertices, triangles)
+            marks.append({"structure": s, "vertices": vertices, "triangles": triangles,
+                          "normals": normals})  # fmt: skip
+        write_glb(landmarks_path, marks, attribution)
     (work / f"{args.case}.{args.set}.manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n"
     )

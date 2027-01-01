@@ -7,6 +7,8 @@ Inputs (after `--`):
   --body <glb>        a rigged ANNY body from scripts/bake_anny.py
   --ct <glb>          the CT structures from mesh.py --set reference
   --outline <glb>     the CT's trunk outline from the same run (measured, never exported)
+  [--landmarks <glb>] the femurs and humeri the scan cut, from the same run, for
+                      their joint centres (measured, never exported)
   --out <glb>         the reference body: ANNY's skin and skeleton plus the CT nodes
   --report <json>     landmarks, the fit, the bone each node follows, containment
   [--render-dir <dir> --render-name <stem>]   front and three-quarter renders
@@ -16,7 +18,8 @@ The fit has two parts. Height comes from four joints that both have: each
 hip's centre (a sphere fitted to the femoral head) and each shoulder's (a
 sphere fitted to the humeral head), against ANNY's upperleg01 and upperarm01
 joints; the vertical scale makes the hip-to-shoulder rise match and the
-landmarks' mean height land on ANNY's. Width and depth come from the trunk
+landmarks' mean height land on ANNY's. A shoulder whose head the scan cut is
+left out on both sides; both hips are needed. Width and depth come from the trunk
 outline (TotalSegmentator's body_trunc, --outline) against ANNY's skin
 vertices that follow the trunk, measured at four fractions of that rise: the
 median ratios set the scales and the outlines' centres the shift. The joints
@@ -255,6 +258,17 @@ def import_parts(
     return armature, skin, ct, outline
 
 
+def import_landmarks(path: str) -> dict[str, np.ndarray]:
+    """Each cut bone's points by term. The bones leave the scene again at once, so
+    they are never exported or rendered."""
+    marks = [o for o in import_glb(path) if o.type == "MESH"]
+    bake_world(marks)
+    points = {o.get("term", o.name).replace(":", "_"): coords(o) for o in marks}
+    for o in marks:
+        bpy.data.objects.remove(o)
+    return points
+
+
 def attach(ct: list, armature: bpy.types.Object) -> dict[str, str]:
     """Attaches each node rigidly to one ANNY bone, keeping where it is; gives the bones."""
     followed = {}
@@ -310,7 +324,7 @@ def main() -> None:
     require_blender()
     args = script_args()
     body_path, ct_path = option(args, "--body"), option(args, "--ct")
-    outline_path = option(args, "--outline")
+    outline_path, landmarks_path = option(args, "--outline"), option(args, "--landmarks")
     out, report_path = option(args, "--out"), option(args, "--report")
     if not (body_path and ct_path and outline_path and out and report_path):
         sys.stderr.write("assemble.py needs --body, --ct, --outline, --out and --report.\n")
@@ -320,24 +334,35 @@ def main() -> None:
     case = glb_asset(ct_path).get("extras", {}).get("case", Path(ct_path).name)
     empty_scene()
     armature, skin, ct, outline = import_parts(body_path, ct_path, outline_path)
-    names = {o.name: o for o in ct}
+    bones = {o.name: coords(o) for o in ct}
+    if landmarks_path:
+        bones |= import_landmarks(landmarks_path)
 
     # Landmarks: CT bone ends against ANNY's joints, in Blender's frame (+Z up).
-    ct_marks, anny_marks = {}, {}
-    midline = float(np.mean([coords(names[n])[:, 0].mean() for n in FEMUR]))
+    ct_marks, anny_marks, missing = {}, {}, []
+    if any(n not in bones for n in FEMUR) or not any(n in bones for n in HUMERUS):
+        sys.stderr.write(
+            f"Case {case}: both femurs and at least one humerus are needed, whole or in "
+            "the --landmarks file, to measure the hip-to-shoulder rise.\n"
+        )
+        sys.exit(1)
+    midline = float(np.mean([bones[n][:, 0].mean() for n in FEMUR]))
     for table, finder, bone in (
         (FEMUR, femoral_head, "upperleg01"),
         (HUMERUS, humeral_head, "upperarm01"),
     ):
         for name, side in table.items():
             key = f"{bone}.{side}"
-            ct_marks[key] = finder(coords(names[name]), midline)
+            if name not in bones:
+                missing.append(key)
+                continue
+            ct_marks[key] = finder(bones[name], midline)
             anny_marks[key] = joint(armature, key)
     c = {k: ct_marks[k] for k in sorted(ct_marks)}
     a = {k: anny_marks[k] for k in sorted(anny_marks)}
 
     def mid(m, bone):
-        return (m[f"{bone}.L"] + m[f"{bone}.R"]) / 2
+        return np.mean([m[k] for k in sorted(m) if k.startswith(bone)], axis=0)
 
     # Height: the hip-to-shoulder rise. Width and depth: the trunk outlines at
     # the same fractions of that rise (ANNY's joints sit wider than anatomical
@@ -404,6 +429,7 @@ def main() -> None:
             k: {"ct": rounded(c[k]), "anny": rounded(a[k]), "residualM": round(residuals[k], 4)}
             for k in c
         },
+        "landmarksMissing": missing,
         "nodes": {
             o.name: {"bone": followed[o.name], "insideSkin": inside[o.name]}
             for o in sorted(ct, key=lambda o: o.name)
