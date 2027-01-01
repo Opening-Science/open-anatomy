@@ -335,11 +335,31 @@ def test_trim_knobs_takes_off_a_lump_on_a_thin_neck_and_keeps_thin_rib() -> None
     mask[20, 12:15, 10] = True  # a neck one voxel thin, three long
     mask[19:22, 15:18, 9:12] = True  # a 27-voxel lump beyond it
     mask[26:38, 4:8, 9:11] = True  # a flange 2 voxels thin, 96 voxels: part of the rib
-    trimmed, ml = mesh.trim_knobs(mask, voxel_ml=0.02)  # lump 0.54 ml, flange over 1 ml
+    trimmed, ml = mesh.trim_knobs(mask, 0.02, np.ones(3))  # lump 0.54 ml, flange over 1 ml
     assert not trimmed[20, 16, 10]
     assert trimmed[25, 10, 10] and trimmed[34, 5, 10]
     assert ml == pytest.approx(0.02 * (mask.sum() - trimmed.sum()))
     assert mask.sum() - trimmed.sum() >= 27
+
+
+def test_trim_knobs_keeps_a_ribs_own_thin_end() -> None:
+    mask = np.zeros((60, 20, 20), bool)
+    mask[2:40, 8:12, 8:12] = True  # the rib
+    mask[40:46, 9, 9] = True  # thins to one voxel
+    mask[46:50, 8:11, 8:11] = True  # and is thicker again at its tip
+    mask[20, 12:15, 10] = True  # a lump on its side still goes
+    mask[19:22, 15:18, 9:12] = True
+    trimmed, _ = mesh.trim_knobs(mask, 0.02, np.ones(3))
+    assert trimmed[49, 9, 9] and trimmed[42, 9, 9]
+    assert not trimmed[20, 16, 10]
+
+
+def test_cut_faces_names_both_ends_of_a_bone_cut_twice(tmp_path: Path) -> None:
+    mask = box((20, 20, 30), (8, 8, 5), (12, 12, 25))
+    outside = np.zeros(mask.shape, bool)
+    outside[:, :, :5] = outside[:, :, 25:] = True
+    path = save(tmp_path / "m.nii.gz", mask)
+    assert mesh.cut_faces(path, (outside, FLIPPED)) == {"S", "I"}
 
 
 @pytest.mark.parametrize(
@@ -513,6 +533,120 @@ def test_a_hollow_is_not_a_separate_piece(tmp_path: Path) -> None:
     assert mesh.surface(path, 40000)[3] == 0
 
 
+def test_a_hollow_shape_keeps_its_outer_size(tmp_path: Path) -> None:
+    large, _, affine = two_balls(gap=0)
+    grid = np.indices(large.shape).transpose(1, 2, 3, 0) - 20
+    path = save(tmp_path / "m.nii.gz", large & ((grid**2).sum(-1) > 100), affine)
+    vertices, triangles, voxel_ml, _ = mesh.surface(path, 40000)
+    outer_ml = float(large.sum()) * 1.5**3 / 1000
+    assert voxel_ml == pytest.approx(outer_ml)
+    assert closed_volume_ml(vertices, triangles) == pytest.approx(outer_ml, rel=0.02)
+
+
+def rib() -> Mask:
+    """Half a ring of 32 mm radius, 6 mm thick, slanted across the slices."""
+    turn = np.linspace(0, np.pi, 300)
+    line = np.stack([8 + 26 * np.sin(turn), 30 + 16 * np.cos(turn), 40 + 32 * np.cos(turn)], 1)
+    off_line = np.ones((52, 76, 54), bool)
+    off_line[tuple(np.round(line / SPACING).astype(int).T)] = False
+    return np.asarray(mesh.ndimage.distance_transform_edt(off_line, sampling=SPACING) <= 3)
+
+
+def test_a_rib_keeps_its_length(tmp_path: Path) -> None:
+    mask = rib()
+    path = save(tmp_path / "rib.nii.gz", mask)
+    vertices, _, _, _ = mesh.surface(path, 10**9, along_slices=True, centreline=True)
+    assert mesh.end_gap(mask, FLIPPED, vertices) < 1.5
+
+
+def test_end_gap_measures_a_surface_that_stops_short() -> None:
+    mask = box((12, 12, 60), (4, 4, 5), (8, 8, 55))
+    points = np.argwhere(mask) @ FLIPPED[:3, :3].T
+    top = points[:, 2].max()
+    assert mesh.end_gap(mask, FLIPPED, points) == pytest.approx(0, abs=0.6)
+    short = points[points[:, 2] <= top - 9]
+    assert mesh.end_gap(mask, FLIPPED, short) == pytest.approx(9, abs=1.0)
+
+
+def test_straightening_turns_a_step_between_slices_into_a_bend() -> None:
+    crop = box((24, 16, 60), (8, 5, 4), (13, 10, 56)).astype(np.float32)
+    crop[:, :, 30:] = np.roll(crop[:, :, 30:], 3, axis=0)  # the chest moved between two slices
+    zoomed = mesh.ndimage.zoom(crop, mesh.UPSAMPLE, order=1, grid_mode=True, mode="nearest")
+    fine = np.asarray(zoomed, dtype=np.float32)
+    straight = mesh.straighten(fine, np.argwhere(crop > 0) * SPACING, SPACING)
+
+    def jump(field: npt.NDArray[np.float32]) -> float:
+        middles = [mesh.ndimage.center_of_mass(field[:, :, k])[0] for k in range(20, 100)]
+        return float(np.abs(np.diff(middles)).max())
+
+    assert jump(fine) > 1.4
+    assert jump(straight) < 0.5 * jump(fine)
+
+
+def test_only_a_centreline_bone_is_straightened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    straightened: list[int] = []
+
+    def straighten(fine: Any, *_: object) -> Any:
+        straightened.append(1)
+        return fine
+
+    monkeypatch.setattr(mesh, "straighten", straighten)
+    path = save(tmp_path / "m.nii.gz", box((20, 20, 30), (8, 8, 5), (12, 12, 25)))
+    mesh.surface(path, 1000)
+    assert not straightened
+    mesh.surface(path, 1000, centreline=True)
+    assert straightened
+
+
+def test_the_slice_blur_evens_out_ripples_between_slices(tmp_path: Path) -> None:
+    mask = box((40, 30, 48), (10, 8, 5), (30, 22, 43))
+    for z in range(6, 42, 6):
+        mask[30, 8:22, z : z + 3] = True  # three slices stick out by a voxel, three do not
+    path = save(tmp_path / "plate.nii.gz", mask)
+
+    def ripple(along_slices: bool) -> float:
+        v = mesh.surface(path, 10**9, along_slices=along_slices)[0]
+        side = v[(v[:, 0] < -22) & (abs(v[:, 1] - 12) < 3) & (abs(v[:, 2] - 36) < 18)]
+        return float(side[:, 0].std())
+
+    assert ripple(True) < 0.8 * ripple(False)
+
+
+def broken_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, triangles: npt.NDArray[np.uint32], ml: float
+) -> None:
+    def surface(path: Path, cap: int, **_: object) -> tuple[Any, Any, float, float]:
+        return TETRA.copy(), triangles.copy(), ml, 0.0
+
+    monkeypatch.setattr(mesh, "surface", surface)
+    monkeypatch.setattr(sys, "argv", ["mesh.py", "--case", "c", "--synthetic", "--seg-dir",
+                                      str(tmp_path), "--out-dir", str(tmp_path)])  # fmt: skip
+    mesh.main()
+
+
+def test_an_open_surface_stops_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(SystemExit, match="not closed"):
+        broken_run(tmp_path, monkeypatch, TETRA_TRIANGLES[:3], TETRA_ML)
+
+
+def test_a_surface_off_its_volume_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with pytest.raises(SystemExit, match="off its voxel volume"):
+        broken_run(tmp_path, monkeypatch, TETRA_TRIANGLES, TETRA_ML * 1.1)
+
+
+def test_an_organ_run_leaves_the_reference_runs_landmarks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marks = tmp_path / "c.landmarks.glb"
+    marks.write_bytes(b"from the reference run")
+    run_main(tmp_path, monkeypatch, {}, "organs")
+    assert marks.exists()
+
+
 def test_what_was_trimmed_before_counts_as_dropped(tmp_path: Path) -> None:
     large, small, affine = two_balls(gap=6)
     path = save(tmp_path / "rib.nii.gz", large | small, affine)
@@ -534,7 +668,8 @@ def test_decimating_hard_keeps_the_surface_closed(tmp_path: Path) -> None:
     _, full, _, _ = mesh.surface(path, 10**9)
     for budget in (200, 500, 2000):
         vertices, triangles, voxel_ml, _ = mesh.surface(path, budget)
-        assert len(triangles) <= max(int(budget * 2.25), len(full))
+        assert len(full) > 2.25 * budget
+        assert len(triangles) <= 2.25 * budget
         assert closed_volume_ml(vertices, triangles) == pytest.approx(voxel_ml, rel=0.08)
 
 

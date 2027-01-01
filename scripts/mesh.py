@@ -70,6 +70,8 @@ STERNUM_BLURS = ((1.0, 3.0), (0.75, 2.0), (0.5, 1.5))  # its ripples span severa
 KNOB_MAX_ML = 1.0  # a lump the opening separates from a rib is taken off below this volume
 RIB_BIN_MM = 3.0
 RIB_SMOOTH_MM = 9.0
+RIB_LENGTH_LOSS_MM = 2.0  # taking knobs off may shorten a rib by at most this
+MAX_END_GAP_MM = 3.0  # a rib's surface that stops shorter of the mask's ends than this warns
 PAD = 2  # empty voxels around a crop, so the surface closes
 UPSAMPLE = 2
 BLUR_VOXELS = (1.0, 0.5, 0.25)  # Gaussian sigmas to try, in source voxels
@@ -184,7 +186,7 @@ def cut_faces(path: Path, outside: tuple[np.ndarray, np.ndarray] | None = None) 
     or bottom slice), "L", "R", "A" or "P" (the in-plane border), named by the
     direction each face of the volume points in RAS. Where the mask meets
     unscanned padding (outside), the side is the direction from the mask's
-    centre to where it meets it."""
+    centre to each place where it meets it."""
     image = nib.Nifti1Image.from_filename(path)
     data = np.asanyarray(image.dataobj) > 0
     faces = set()
@@ -201,20 +203,52 @@ def cut_faces(path: Path, outside: tuple[np.ndarray, np.ndarray] | None = None) 
         if k[-1] == data.shape[axis] - 1:
             faces.add(high)
     if outside is not None:
-        contact = np.argwhere(ndimage.binary_dilation(data) & on_grid(image, outside))
-        if len(contact):
-            towards = affine_of(image)[:3, :3] @ (contact.mean(0) - np.argwhere(data).mean(0))
+        contact = ndimage.binary_dilation(data) & on_grid(image, outside)
+        places, count = ndimage.label(contact, structure=np.ones((3, 3, 3)))
+        for place in range(1, count + 1):  # one by one: two opposite ends would average out
+            at = np.argwhere(places == place).mean(0)
+            towards = affine_of(image)[:3, :3] @ (at - np.argwhere(data).mean(0))
             ras = int(np.argmax(np.abs(towards)))
             faces.add("RAS"[ras] if towards[ras] > 0 else "LPI"[ras])
     return faces
 
 
-def trim_knobs(mask: np.ndarray, voxel_ml: float) -> tuple[np.ndarray, float]:
+def walk(voxels_mm: np.ndarray, spacing: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The walk through a long bone's voxels (graph over 26 neighbours) from one
+    end: each voxel's distance in mm (infinite in another piece) and the voxels
+    on the way to the far end, in order."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import dijkstra
+    from scipy.spatial import cKDTree
+
+    n = len(voxels_mm)
+    reach = float(np.linalg.norm(spacing)) + 1e-3  # the 26-neighbourhood
+    pairs = cKDTree(voxels_mm).query_pairs(r=reach, output_type="ndarray")
+    steps = np.abs(voxels_mm[pairs[:, 0]] - voxels_mm[pairs[:, 1]])
+    near = (steps <= spacing + 1e-3).all(1)  # reach can span two voxels along a short axis
+    pairs, lengths = pairs[near], np.linalg.norm(steps[near], axis=1)
+    graph = coo_matrix((lengths, (pairs[:, 0], pairs[:, 1])), shape=(n, n)).tocsr()
+
+    def farthest(distances: np.ndarray) -> int:
+        return int(np.argmax(np.where(np.isfinite(distances), distances, -1)))
+
+    start = int(np.argmax(np.linalg.norm(voxels_mm - voxels_mm.mean(0), axis=1)))
+    start = farthest(dijkstra(graph, directed=False, indices=start))
+    along, before = dijkstra(graph, directed=False, indices=start, return_predecessors=True)
+    way = [farthest(along)]
+    while before[way[-1]] >= 0:
+        way.append(int(before[way[-1]]))
+    return along, np.array(way[::-1])
+
+
+def trim_knobs(mask: np.ndarray, voxel_ml: float, spacing: np.ndarray) -> tuple[np.ndarray, float]:
     """Takes off lumps joined to a rib only by a thin neck: an opening (one
     voxel, 6-connected) separates them, the largest piece is grown back, and
     what is left over in pieces under KNOB_MAX_ML goes. Larger left-over
-    pieces are thin parts of the rib itself and stay. Returns the mask and
-    the volume taken off in ml."""
+    pieces are thin parts of the rib itself and stay. So do the pieces on the
+    walk from end to end if the rib would lose more than RIB_LENGTH_LOSS_MM
+    without them: a rib's own end can be as thin as a knob's neck, and a mask
+    does not tell them apart. Returns the mask and the volume taken off in ml."""
     six = ndimage.generate_binary_structure(3, 1)
     opened = ndimage.binary_opening(mask, structure=six)
     labels, count = ndimage.label(opened, structure=np.ones((3, 3, 3)))
@@ -225,7 +259,16 @@ def trim_knobs(mask: np.ndarray, voxel_ml: float) -> tuple[np.ndarray, float]:
     rest, _ = ndimage.label(mask & ~body, structure=np.ones((3, 3, 3)))
     sizes = np.bincount(rest.ravel())[1:]
     small = np.flatnonzero(sizes * voxel_ml < KNOB_MAX_ML) + 1
-    trimmed = mask & ~np.isin(rest, small)
+    off = np.isin(rest, small)
+    if off.any():
+        pieces, _ = ndimage.label(mask, structure=np.ones((3, 3, 3)))
+        whole = pieces == pieces[tuple(np.argwhere(main)[0])]
+        voxels = np.argwhere(whole)
+        along, way = walk(voxels * spacing, spacing)
+        short, short_way = walk(np.argwhere(whole & ~off) * spacing, spacing)
+        if along[way[-1]] - short[short_way[-1]] > RIB_LENGTH_LOSS_MM:
+            off &= ~np.isin(rest, np.unique(rest[tuple(voxels[way].T)]))
+    trimmed = mask & ~off
     return trimmed, float((mask.sum() - trimmed.sum()) * voxel_ml)
 
 
@@ -326,26 +369,15 @@ def straighten(fine: np.ndarray, voxels_mm: np.ndarray, spacing: np.ndarray) -> 
 
     The centreline is found by walking the mask's voxels from one end (graph
     distance over 26 neighbours) and averaging them in RIB_BIN_MM bins, then
-    smoothed along its length (Gaussian, RIB_SMOOTH_MM). The mask is warped by
+    smoothed along its length (Gaussian, RIB_SMOOTH_MM), its ends held. The mask is warped by
     that smoothing's shift, interpolated along the walk distance of each fine
     sample's nearest voxel, before it is blurred and contoured, so a sideways
     step between scan slices (often breathing) becomes a gentle bend and the
     surface is never sheared.
     """
-    from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import dijkstra
     from scipy.spatial import cKDTree
 
-    tree = cKDTree(voxels_mm)
-    reach = float(np.sqrt(3) * spacing.max()) + 1e-3  # the 26-neighbourhood
-    pairs = tree.query_pairs(r=reach, output_type="ndarray")
-    if len(pairs) == 0:
-        return fine
-    lengths = np.linalg.norm(voxels_mm[pairs[:, 0]] - voxels_mm[pairs[:, 1]], axis=1)
-    n = len(voxels_mm)
-    graph = coo_matrix((lengths, (pairs[:, 0], pairs[:, 1])), shape=(n, n)).tocsr()
-    end = int(np.argmax(np.linalg.norm(voxels_mm - voxels_mm.mean(0), axis=1)))
-    along = dijkstra(graph, directed=False, indices=end)
+    along, _ = walk(voxels_mm, spacing)
     reached = np.isfinite(along)
     bins = (along[reached] // RIB_BIN_MM).astype(int)
     count = np.bincount(bins)
@@ -354,13 +386,18 @@ def straighten(fine: np.ndarray, voxels_mm: np.ndarray, spacing: np.ndarray) -> 
     raw = raw[used] / count[used, None]
     if len(raw) < 4:
         return fine
-    shift = ndimage.gaussian_filter1d(raw, RIB_SMOOTH_MM / RIB_BIN_MM, axis=0, mode="nearest") - raw
+    # Mirrored through its end points, the centreline keeps its ends where they are:
+    # repeating them instead would pull both ends in and shorten the rib.
+    sigma = RIB_SMOOTH_MM / RIB_BIN_MM
+    pad = int(4 * sigma) + 1
+    mirrored = np.pad(raw, ((pad, pad), (0, 0)), mode="reflect", reflect_type="odd")
+    shift = ndimage.gaussian_filter1d(mirrored, sigma, axis=0)[pad:-pad] - raw
     stations = (np.flatnonzero(used) + 0.5) * RIB_BIN_MM
 
     # Fine sample j sits at source index (j + 0.5) / UPSAMPLE - 0.5, i.e. in mm:
     grid = np.indices(fine.shape).reshape(3, -1).T
     mm = ((grid + 0.5) / UPSAMPLE - 0.5) * spacing
-    nearest = tree.query(mm)[1]
+    nearest = cKDTree(voxels_mm).query(mm)[1]
     t = np.where(reached[nearest], along[nearest], stations[-1])
     move = np.stack([np.interp(t, stations, shift[:, d]) for d in range(3)], 1)
     # A sample at x takes the value from x - move: the shape moves by +move.
@@ -368,6 +405,25 @@ def straighten(fine: np.ndarray, voxels_mm: np.ndarray, spacing: np.ndarray) -> 
     source = (source + 0.5) * UPSAMPLE - 0.5
     warped = ndimage.map_coordinates(fine, source.T, order=1, mode="constant")
     return warped.reshape(fine.shape).astype(np.float32)
+
+
+def end_gap(mask: np.ndarray, affine: np.ndarray, vertices: np.ndarray) -> float:
+    """How far in mm a long bone's surface (RAS mm) stops short of its mask at the
+    worse of its two ends, measured along the bone there. Volume cannot show this:
+    a rib that is shorter and thicker holds the same."""
+    labels, _ = ndimage.label(mask, structure=np.ones((3, 3, 3)))
+    voxels = np.argwhere(labels == int(np.argmax(np.bincount(labels.ravel())[1:])) + 1)
+    spacing = np.linalg.norm(affine[:3, :3], axis=0)
+    _, way = walk(voxels * spacing, spacing)
+    line = voxels[way] @ affine[:3, :3].T + affine[:3, 3]
+    gaps = []
+    for tip, inner in ((line[0], line[: len(line) // 2]), (line[-1], line[len(line) // 2 :])):
+        near = inner[np.linalg.norm(inner - tip, axis=1) < 10]
+        out = tip - near.mean(0)
+        out /= np.linalg.norm(out) + 1e-9
+        close = vertices[np.linalg.norm(vertices - tip, axis=1) < 30]
+        gaps.append(float(((tip - close) @ out).min()) if len(close) else 30.0)
+    return max(0.0, *gaps)
 
 
 def smoothest(
@@ -408,7 +464,7 @@ def surface(
     The dropped share is the part of the file's mask that the mesh does not
     hold: what the caller already took off (mask), the pieces beside the
     largest, and any part the blur separated from it. The voxel volume is that
-    of the part the mesh holds.
+    of the part the mesh holds, with any hollow inside it.
 
     The mask is upsampled 2x and blurred (Gaussian, one source voxel; half or a
     quarter where a thin, lobed structure would come apart), so the surface
@@ -429,6 +485,9 @@ def surface(
     sizes = np.bincount(labels.ravel())[1:]
     data = labels == int(sizes.argmax()) + 1  # the contour level must be tuned on what is kept
     kept = float(sizes.max()) / float(raw.sum())
+    # The surface is the outer one, so a hollow inside it counts as inside: against
+    # the wall's volume alone the whole shape would shrink.
+    data = ndimage.binary_fill_holes(data)
     lo = np.maximum(np.argwhere(data).min(0) - 3, 0)
     hi = np.argwhere(data).max(0) + 4
     crop = np.pad(data[lo[0] : hi[0], lo[1] : hi[1], lo[2] : hi[2]], PAD).astype(np.float32)
@@ -678,9 +737,11 @@ def main() -> None:
         knobless, trimmed_ml = None, 0.0
         if s.label.startswith("rib_") and path.exists():
             image = nib.Nifti1Image.from_filename(path)
+            affine, whole = affine_of(image), np.asanyarray(image.dataobj) > 0
             knobless, trimmed_ml = trim_knobs(
-                np.asanyarray(image.dataobj) > 0,
-                float(abs(np.linalg.det(affine_of(image)[:3, :3]))) / 1000,
+                whole,
+                float(abs(np.linalg.det(affine[:3, :3]))) / 1000,
+                np.linalg.norm(affine[:3, :3], axis=0),
             )
         try:
             ras, triangles, voxel_ml, share = surface(
@@ -694,6 +755,12 @@ def main() -> None:
                 sys.exit(f"{s.label}: the mask is empty in {args.case}; organs must be whole")
             missing.append(s.label)
             continue
+        gap = None
+        if s.label.startswith("rib_") and path.exists():
+            gap = end_gap(whole, affine, ras)
+            if gap > MAX_END_GAP_MM:
+                print(f"warning: {s.label}: its surface stops {gap:.1f} mm short of its mask",
+                      file=sys.stderr)  # fmt: skip
         if share > MAX_DROPPED_SHARE:
             message = (
                 f"{s.label}: {share:.1%} of its volume is outside its largest piece"
@@ -709,6 +776,7 @@ def main() -> None:
         parts.append({
             "structure": s, "vertices": ras @ RAS_TO_GLTF.T, "triangles": triangles,
             "voxel_ml": voxel_ml, "trimmed_ml": round(trimmed_ml, 2), "dropped_share": share,
+            "end_gap": gap,
         })  # fmt: skip
 
     everything = np.vstack([p["vertices"] for p in parts])
@@ -763,6 +831,7 @@ def main() -> None:
                 "volume_drift": round(p["drift"], 4),
                 **({"knobs_trimmed_ml": p["trimmed_ml"]} if p.get("trimmed_ml") else {}),
                 **({"dropped_share": round(p["dropped_share"], 4)} if "dropped_share" in p else {}),
+                **({"end_gap_mm": round(p["end_gap"], 1)} if p.get("end_gap") is not None else {}),
             }
             for p in parts
         ],
@@ -770,7 +839,8 @@ def main() -> None:
     manifest["missing"] = missing
     manifest["dropped"] = dropped
     landmarks_path = work / f"{args.case}.landmarks.glb"
-    landmarks_path.unlink(missing_ok=True)  # an earlier run's would be measured for this one
+    if args.set == "reference":  # an earlier run's would be measured for this one
+        landmarks_path.unlink(missing_ok=True)
     if landmarks:
         # Cut bones, measured for their joint centres (femoral and humeral
         # heads) and never released, like the trunk outline.
